@@ -229,7 +229,7 @@
         },
         "scenes": {
           "type": "array",
-          "description": "Bounded list of scene objects without large binary blobs (max 24)."
+          "description": "Bounded list of scene objects without large binary blobs (max 60)."
         },
         "thumbnailUrl": {
           "type": "string",
@@ -487,6 +487,61 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DailyCreditLedger": {
+      "title": "DailyCreditLedger",
+      "description": "Private daily 50-credit allowance ledger synced by UTC day for a creator.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Fixed document identifier ('daily').",
+          "minLength": 5,
+          "maxLength": 16,
+          "pattern": "^daily$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the creator who owns this credit ledger.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creditsRemaining": {
+          "type": "integer",
+          "description": "Remaining daily credits (0 to 50, resets daily at 00:00 UTC with no rollover)."
+        },
+        "resetDateKey": {
+          "type": "string",
+          "description": "Current UTC date key in YYYY-MM-DD format.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}$"
+        },
+        "lastDeductionAmount": {
+          "type": "integer",
+          "description": "Most recent credit deduction amount or 0 on daily reset."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the ledger was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest credit reset or deduction."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "creditsRemaining",
+        "resetDateKey",
+        "lastDeductionAmount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -509,6 +564,10 @@
     "/users/{userId}/creations/{creationId}": {
       "schema": { "$ref": "#/entities/StudioCreation" },
       "description": "Private history of Create studio outputs owned by {userId}."
+    },
+    "/users/{userId}/creditLedger/{ledgerId}": {
+      "schema": { "$ref": "#/entities/DailyCreditLedger" },
+      "description": "Private 50-daily-credit ledger owned by {userId} (resets every UTC day, no rollover)."
     }
   }
 }

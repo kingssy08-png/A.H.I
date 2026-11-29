@@ -563,3 +563,549 @@ export async function renderProjectAudioMixWav(params: {
   const rendered = await ctx.startRendering();
   return encodeAudioBufferToWav(rendered);
 }
+
+export function inferBrowserTtsParamsFromDirection(
+  directionPrompt?: string,
+  baseRate = 1,
+  basePitch = 1
+): { rate: number; pitch: number } {
+  const lower = (directionPrompt || '').toLowerCase();
+  let rate = baseRate;
+  let pitch = basePitch;
+
+  if (/\b(nervous|breathless|urgent|fast|frantic|panicked|excited|hurried)\b/.test(lower)) {
+    rate = Math.min(1.26, rate + 0.12);
+  } else if (/\b(slow|slowly|measured|wise|wizard|elder|nostalgic|calm|soothing)\b/.test(lower)) {
+    rate = Math.max(0.78, rate - 0.12);
+  }
+
+  if (/\b(wizard|deep|elder|gruff|dark|ominous|baritone|menacing|ancient)\b/.test(lower)) {
+    pitch = Math.max(0.72, pitch - 0.16);
+  } else if (/\b(child|youthful|cheerful|bright|high|pixie|playful)\b/.test(lower)) {
+    pitch = Math.min(1.25, pitch + 0.12);
+  } else if (/\b(angry|shout|shouting|furious|fierce)\b/.test(lower)) {
+    rate = Math.min(1.24, rate + 0.08);
+    pitch = Math.min(1.14, pitch + 0.06);
+  }
+
+  return {
+    rate: Number(rate.toFixed(2)),
+    pitch: Number(pitch.toFixed(2)),
+  };
+}
+
+export type AmbientLayerId =
+  | 'rain'
+  | 'thunder'
+  | 'spaceship'
+  | 'console'
+  | 'ocean'
+  | 'foghorn'
+  | 'wind'
+  | 'crickets'
+  | 'birds'
+  | 'fire'
+  | 'clockwork'
+  | 'footsteps'
+  | 'chimes'
+  | 'city'
+  | 'room-tone';
+
+const AMBIENT_LAYER_LABELS: Record<AmbientLayerId, string> = {
+  rain: 'Rain',
+  thunder: 'Distant Thunder',
+  spaceship: 'Spaceship Hum',
+  console: 'Console Beeps',
+  ocean: 'Ocean Waves',
+  foghorn: 'Harbor Foghorn',
+  wind: 'Atmospheric Wind',
+  crickets: 'Night Crickets',
+  birds: 'Forest Birds',
+  fire: 'Crackling Fire',
+  clockwork: 'Clockwork Gears',
+  footsteps: 'Footsteps',
+  chimes: 'Harmonic Chimes',
+  city: 'City Murmur',
+  'room-tone': 'Cinema Room Tone',
+};
+
+export function matchAmbientLayersFromCue(cue: string): AmbientLayerId[] {
+  const lower = (cue || '').toLowerCase();
+  const layers: AmbientLayerId[] = [];
+
+  if (/\b(rain|rainfall|drizzle|downpour|storm|wet|puddle|droplet)\b/.test(lower)) {
+    layers.push('rain');
+  }
+  if (/\b(thunder|lightning|storm|tempest)\b/.test(lower)) {
+    layers.push('thunder');
+  }
+  if (
+    /\b(spaceship|spacecraft|starship|hull|engine|reactor|sci-fi|cyber|neon|hum|drone|turbine|hover|shuttle)\b/.test(
+      lower
+    )
+  ) {
+    layers.push('spaceship');
+  }
+  if (/\b(console|beep|radar|telemetry|computer|terminal|scanner|digital|synth)\b/.test(lower)) {
+    layers.push('console');
+  }
+  if (/\b(ocean|wave|waves|sea|surf|harbor|tide|river|stream|water|boat|ship)\b/.test(lower)) {
+    layers.push('ocean');
+  }
+  if (/\b(foghorn|horn|lighthouse|dock|harbor)\b/.test(lower)) {
+    layers.push('foghorn');
+  }
+  if (/\b(wind|breeze|gust|gale|mist|mountain|cliff|valley|rooftop|air)\b/.test(lower)) {
+    layers.push('wind');
+  }
+  if (/\b(cricket|crickets|night|midnight|evening|twilight|swamp)\b/.test(lower)) {
+    layers.push('crickets');
+  }
+  if (/\b(bird|birds|chirp|forest|meadow|woods|jungle|morning|dawn|garden)\b/.test(lower)) {
+    layers.push('birds');
+  }
+  if (/\b(fire|fireplace|hearth|campfire|ember|crackle|crackling|flame|torch|forge)\b/.test(lower)) {
+    layers.push('fire');
+  }
+  if (/\b(clock|clockwork|gear|gears|tick|ticking|mechanical|robot|piston|steam|brass)\b/.test(lower)) {
+    layers.push('clockwork');
+  }
+  if (/\b(footstep|footsteps|step|steps|walking|running|stairs|gravel|cobble|boots)\b/.test(lower)) {
+    layers.push('footsteps');
+  }
+  if (/\b(chime|chimes|bell|bells|magic|magical|crystal|shimmer|sparkle|glow|enchanted|chord)\b/.test(lower)) {
+    layers.push('chimes');
+  }
+  if (/\b(city|traffic|street|crowd|market|alley|siren|noir|urban)\b/.test(lower)) {
+    layers.push('city');
+  }
+
+  if (layers.length === 0) {
+    layers.push('room-tone');
+  }
+  return layers.slice(0, 4);
+}
+
+export function describeMatchedAmbientLayers(cue: string): string[] {
+  return matchAmbientLayersFromCue(cue).map((id) => AMBIENT_LAYER_LABELS[id]);
+}
+
+class CinemaAmbientSfxEngine {
+  private ctx: AudioContext | null = null;
+  private busGain: GainNode | null = null;
+  private stopNodes: Array<() => void> = [];
+  private intervalIds: number[] = [];
+  private timeoutId: number | null = null;
+  private activeCue: string | null = null;
+  private activeToken = 0;
+
+  public isPlaying(): boolean {
+    return this.activeCue !== null;
+  }
+
+  public getActiveCue(): string | null {
+    return this.activeCue;
+  }
+
+  public stop(): void {
+    this.activeToken += 1;
+    this.activeCue = null;
+
+    if (this.timeoutId !== null) {
+      window.clearTimeout(this.timeoutId);
+      this.timeoutId = null;
+    }
+
+    this.intervalIds.forEach((id) => window.clearInterval(id));
+    this.intervalIds = [];
+
+    const oldBus = this.busGain;
+    const oldStoppers = this.stopNodes;
+    this.busGain = null;
+    this.stopNodes = [];
+
+    if (oldBus && this.ctx) {
+      try {
+        const now = this.ctx.currentTime;
+        oldBus.gain.cancelScheduledValues(now);
+        oldBus.gain.setValueAtTime(oldBus.gain.value, now);
+        oldBus.gain.linearRampToValueAtTime(0.0001, now + 0.16);
+      } catch {
+        // ignore
+      }
+      window.setTimeout(() => {
+        oldStoppers.forEach((fn) => fn());
+        try {
+          oldBus.disconnect();
+        } catch {
+          // ignore
+        }
+      }, 190);
+    } else {
+      oldStoppers.forEach((fn) => fn());
+    }
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!this.ctx) {
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    return this.ctx;
+  }
+
+  private createNoiseBuffer(ctx: AudioContext, seconds = 3, pink = false): AudioBuffer {
+    const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
+    const buf = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      if (pink) {
+        b0 = 0.99765 * b0 + white * 0.099046;
+        b1 = 0.963 * b1 + white * 0.2965164;
+        b2 = 0.57 * b2 + white * 1.0526913;
+        data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.1848) * 0.16));
+      } else {
+        data[i] = white * 0.5;
+      }
+    }
+    return buf;
+  }
+
+  public start(cue: string, options?: { volume?: number }): string[] {
+    this.stop();
+    const ctx = this.ensureContext();
+    if (!ctx) return [];
+
+    const layers = matchAmbientLayersFromCue(cue);
+    const bus = ctx.createGain();
+    const targetVolume = Math.max(0.03, Math.min(0.4, options?.volume ?? 0.2));
+    const now = ctx.currentTime;
+    bus.gain.setValueAtTime(0.0001, now);
+    bus.gain.linearRampToValueAtTime(targetVolume, now + 0.35);
+    bus.connect(ctx.destination);
+
+    this.busGain = bus;
+    this.activeCue = cue;
+    const token = this.activeToken;
+
+    const registerStop = (fn: () => void) => {
+      this.stopNodes.push(fn);
+    };
+
+    const startNoiseLoop = (
+      filterType: BiquadFilterType,
+      freq: number,
+      q: number,
+      gainVal: number,
+      pink = true,
+      lfoFreq?: number,
+      lfoDepth?: number
+    ) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.createNoiseBuffer(ctx, 3.2, pink);
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.frequency.setValueAtTime(freq, ctx.currentTime);
+      filter.Q.setValueAtTime(q, ctx.currentTime);
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(gainVal, ctx.currentTime);
+
+      let lfo: OscillatorNode | null = null;
+      if (lfoFreq && lfoDepth) {
+        lfo = ctx.createOscillator();
+        const lfoGain = ctx.createGain();
+        lfo.type = 'sine';
+        lfo.frequency.setValueAtTime(lfoFreq, ctx.currentTime);
+        lfoGain.gain.setValueAtTime(lfoDepth, ctx.currentTime);
+        lfo.connect(lfoGain);
+        lfoGain.connect(filter.frequency);
+        lfo.start();
+      }
+
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(bus);
+      src.start();
+
+      registerStop(() => {
+        try {
+          src.stop();
+          lfo?.stop();
+        } catch {
+          // ignore
+        }
+      });
+    };
+
+    for (const layer of layers) {
+      if (layer === 'rain') {
+        startNoiseLoop('bandpass', 1550, 0.75, 0.36, true);
+        startNoiseLoop('highpass', 3200, 0.5, 0.14, false);
+      } else if (layer === 'thunder') {
+        const triggerRumble = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.createNoiseBuffer(this.ctx, 2.8, true);
+          const lp = this.ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(120, t0);
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.32, t0 + 0.35);
+          g.gain.exponentialRampToValueAtTime(0.001, t0 + 2.6);
+          src.connect(lp);
+          lp.connect(g);
+          g.connect(this.busGain);
+          src.start(t0);
+          src.stop(t0 + 2.7);
+        };
+        triggerRumble();
+        const id = window.setInterval(triggerRumble, 4800);
+        this.intervalIds.push(id);
+      } else if (layer === 'spaceship') {
+        const o1 = ctx.createOscillator();
+        const o2 = ctx.createOscillator();
+        const lp = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        o1.type = 'sawtooth';
+        o2.type = 'sine';
+        o1.frequency.setValueAtTime(58, now);
+        o2.frequency.setValueAtTime(116.8, now);
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(185, now);
+        g.gain.setValueAtTime(0.24, now);
+        o1.connect(lp);
+        o2.connect(lp);
+        lp.connect(g);
+        g.connect(bus);
+        o1.start();
+        o2.start();
+        startNoiseLoop('lowpass', 240, 0.9, 0.14, true);
+        registerStop(() => {
+          try {
+            o1.stop();
+            o2.stop();
+          } catch {
+            // ignore
+          }
+        });
+      } else if (layer === 'console') {
+        const beep = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          const freqs = [920, 1240, 1480, 1760];
+          osc.frequency.setValueAtTime(freqs[Math.floor(Math.random() * freqs.length)], t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.11, t0 + 0.015);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.14);
+          osc.connect(g);
+          g.connect(this.busGain);
+          osc.start(t0);
+          osc.stop(t0 + 0.16);
+        };
+        const id = window.setInterval(beep, 1650);
+        this.intervalIds.push(id);
+      } else if (layer === 'ocean') {
+        startNoiseLoop('lowpass', 480, 0.85, 0.42, true, 0.15, 290);
+      } else if (layer === 'foghorn') {
+        const blowHorn = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const lp = this.ctx.createBiquadFilter();
+          const g = this.ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(86, t0);
+          osc.frequency.linearRampToValueAtTime(82, t0 + 1.8);
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(220, t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.16, t0 + 0.4);
+          g.gain.exponentialRampToValueAtTime(0.001, t0 + 2.1);
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(this.busGain);
+          osc.start(t0);
+          osc.stop(t0 + 2.2);
+        };
+        blowHorn();
+        const id = window.setInterval(blowHorn, 5200);
+        this.intervalIds.push(id);
+      } else if (layer === 'wind') {
+        startNoiseLoop('bandpass', 520, 2.2, 0.28, true, 0.19, 210);
+      } else if (layer === 'crickets') {
+        const chirp = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          for (let i = 0; i < 3; i++) {
+            const t0 = this.ctx.currentTime + i * 0.085;
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(3850, t0);
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.linearRampToValueAtTime(0.08, t0 + 0.015);
+            g.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.055);
+            osc.connect(g);
+            g.connect(this.busGain);
+            osc.start(t0);
+            osc.stop(t0 + 0.06);
+          }
+        };
+        chirp();
+        const id = window.setInterval(chirp, 1900);
+        this.intervalIds.push(id);
+      } else if (layer === 'birds') {
+        const bird = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          const f = 1750 + Math.random() * 550;
+          osc.frequency.setValueAtTime(f, t0);
+          osc.frequency.exponentialRampToValueAtTime(f * 1.35, t0 + 0.08);
+          osc.frequency.exponentialRampToValueAtTime(f * 0.95, t0 + 0.16);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.11, t0 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.18);
+          osc.connect(g);
+          g.connect(this.busGain);
+          osc.start(t0);
+          osc.stop(t0 + 0.2);
+        };
+        bird();
+        const id = window.setInterval(bird, 2400);
+        this.intervalIds.push(id);
+      } else if (layer === 'fire') {
+        startNoiseLoop('lowpass', 280, 0.7, 0.26, true);
+        const crackle = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.createNoiseBuffer(this.ctx, 0.08, false);
+          const hp = this.ctx.createBiquadFilter();
+          hp.type = 'highpass';
+          hp.frequency.setValueAtTime(2400, t0);
+          const g = this.ctx.createGain();
+          g.gain.setValueAtTime(0.18, t0);
+          g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.055);
+          src.connect(hp);
+          hp.connect(g);
+          g.connect(this.busGain);
+          src.start(t0);
+          src.stop(t0 + 0.06);
+        };
+        const id = window.setInterval(crackle, 420);
+        this.intervalIds.push(id);
+      } else if (layer === 'clockwork') {
+        let tickOdd = false;
+        const tick = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(tickOdd ? 1180 : 960, t0);
+          osc.frequency.exponentialRampToValueAtTime(320, t0 + 0.03);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.15, t0 + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.045);
+          osc.connect(g);
+          g.connect(this.busGain);
+          osc.start(t0);
+          osc.stop(t0 + 0.05);
+          tickOdd = !tickOdd;
+        };
+        tick();
+        const id = window.setInterval(tick, 520);
+        this.intervalIds.push(id);
+      } else if (layer === 'footsteps') {
+        let stepAlt = false;
+        const step = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(stepAlt ? 142 : 128, t0);
+          osc.frequency.exponentialRampToValueAtTime(48, t0 + 0.09);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.24, t0 + 0.008);
+          g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.11);
+          osc.connect(g);
+          g.connect(this.busGain);
+          osc.start(t0);
+          osc.stop(t0 + 0.12);
+          stepAlt = !stepAlt;
+        };
+        step();
+        const id = window.setInterval(step, 540);
+        this.intervalIds.push(id);
+      } else if (layer === 'chimes') {
+        const notes = [880, 1174.66, 1396.91, 1760];
+        let idx = 0;
+        const chime = () => {
+          if (this.activeToken !== token || !this.ctx || !this.busGain) return;
+          const t0 = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const g = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(notes[idx % notes.length], t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.11, t0 + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.0006, t0 + 0.9);
+          osc.connect(g);
+          g.connect(this.busGain);
+          osc.start(t0);
+          osc.stop(t0 + 0.95);
+          idx += 1;
+        };
+        chime();
+        const id = window.setInterval(chime, 1300);
+        this.intervalIds.push(id);
+      } else if (layer === 'city') {
+        startNoiseLoop('lowpass', 360, 0.7, 0.25, true, 0.12, 95);
+      } else {
+        // 'room-tone'
+        startNoiseLoop('lowpass', 240, 0.7, 0.16, true);
+      }
+    }
+
+    return layers.map((id) => AMBIENT_LAYER_LABELS[id]);
+  }
+
+  public preview(cue: string, durationMs = 4500, onStop?: () => void): boolean {
+    if (this.activeCue === cue) {
+      this.stop();
+      onStop?.();
+      return false;
+    }
+    this.start(cue, { volume: 0.26 });
+    this.timeoutId = window.setTimeout(() => {
+      this.stop();
+      onStop?.();
+    }, durationMs);
+    return true;
+  }
+}
+
+export const studioAmbientAudio = new CinemaAmbientSfxEngine();
+

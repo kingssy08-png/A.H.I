@@ -66,7 +66,7 @@ export interface GeneratedScriptResponse {
   >;
 }
 
-class HttpApiError extends Error {
+export class HttpApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -214,9 +214,16 @@ export function generateCharacterExpressionSheet(payload: {
 
 export function synthesizeVoiceover(payload: {
   text: string;
+  voiceName?: GeminiVoiceName | 'Auto';
+  styleInstruction?: string;
+  voiceDirectionPrompt?: string;
+  sceneMood?: string;
+}): Promise<{
+  audioBase64: string;
+  mimeType: string;
   voiceName: GeminiVoiceName;
-  styleInstruction: string;
-}): Promise<{ audioBase64: string; mimeType: string; voiceName: GeminiVoiceName }> {
+  modelUsed?: string;
+}> {
   return postJson('/api/voice', payload);
 }
 
@@ -1051,3 +1058,233 @@ export async function generateTalkingSceneClip(
     );
   }
 }
+
+export type GeminiBrainActionType =
+  | 'create_character'
+  | 'generate_image'
+  | 'generate_video'
+  | 'create_episode'
+  | 'add_scene'
+  | 'update_scene'
+  | 'open_workspace';
+
+export interface GeminiBrainAction {
+  id: string;
+  type: GeminiBrainActionType;
+  label: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface GeminiBrainMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  modelUsed?: string;
+  suggestedActions?: GeminiBrainAction[];
+  appliedActionIds?: string[];
+  errorLimit?: boolean;
+}
+
+export interface GeminiBrainProjectContext {
+  activeProjectId?: string;
+  activeProjectTitle?: string;
+  style?: string;
+  aspectRatio?: string;
+  storyIdea?: string;
+  scenes?: Array<{
+    sceneNumber: number;
+    title: string;
+    durationSeconds: number;
+    visualPrompt: string;
+    cameraMotion?: string;
+  }>;
+  characters?: Array<{
+    id: string;
+    name: string;
+    role: string;
+    styleAffinity: string;
+  }>;
+  creationsCount?: number;
+  showBible?: {
+    showTitle: string;
+    visualStyle: string;
+    targetAgeGroup: string;
+  };
+}
+
+export async function askGeminiBrain(payload: {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  projectContext: GeminiBrainProjectContext;
+}): Promise<{
+  reply: string;
+  modelUsed: string;
+  strictFreeMode: boolean;
+  suggestedActions: GeminiBrainAction[];
+}> {
+  return postJson('/api/gemini-brain', payload);
+}
+
+export interface ServerProvidersStatus {
+  strictFreeMode: boolean;
+  adminPaidAuthorized: boolean;
+  paidEndpointsBlocked: string[];
+  providers: Record<
+    string,
+    {
+      activeId: string;
+      model: string;
+      fallbackModel?: string;
+      tier: string;
+      configured: boolean;
+    }
+  >;
+}
+
+export async function fetchServerProviders(): Promise<ServerProvidersStatus> {
+  const res = await fetch('/api/providers');
+  if (!res.ok) {
+    throw new HttpApiError(res.status, 'Could not fetch provider policy status.');
+  }
+  return (await res.json()) as ServerProvidersStatus;
+}
+
+export function enhanceCinemaIdea(payload: {
+  storyConcept: string;
+  visualStyle: AnimationStyle;
+  aspectRatio: AspectRatio;
+  sceneCount: number;
+}): Promise<{
+  title: string;
+  enhancedConcept: string;
+  directorNote: string;
+}> {
+  return postJson('/api/cinema-studio', {
+    action: 'enhance-idea',
+    ...payload,
+  });
+}
+
+export function generateCinemaBible(payload: {
+  storyConcept: string;
+  visualStyle: AnimationStyle;
+  aspectRatio: AspectRatio;
+  sceneCount: number;
+  existingCharacters?: Array<{
+    name: string;
+    role: string;
+    face: string;
+    hair: string;
+    outfit: string;
+    colors: string;
+    referenceImageUrl?: string;
+  }>;
+}): Promise<{
+  projectTitle: string;
+  logline: string;
+  world: {
+    worldName: string;
+    settingDescription: string;
+    timeAndAtmosphere: string;
+    colorPalette: string[];
+    consistencyRules: string;
+  };
+  characters: Array<{
+    name: string;
+    role: string;
+    face: string;
+    hair: string;
+    outfit: string;
+    colors: string;
+    voiceTone: 'Narrator' | 'Dramatic' | 'Cheerful' | 'Gentle Elder' | 'Heroic';
+  }>;
+}> {
+  return postJson('/api/cinema-studio', {
+    action: 'generate-bible',
+    ...payload,
+  });
+}
+
+export interface CinemaSceneApiResult {
+  sceneNumber: number;
+  title: string;
+  durationSeconds: number;
+  cameraAngleMovement: string;
+  lightingMood: string;
+  dialogue: string;
+  voiceDirectionPrompt: string;
+  sfxCue: string;
+  imagePrompt: string;
+  assignedCharacterNames: string[];
+}
+
+export function generateCinemaScenes(payload: {
+  storyConcept: string;
+  visualStyle: AnimationStyle;
+  aspectRatio: AspectRatio;
+  sceneCount: number;
+  world: {
+    worldName: string;
+    settingDescription: string;
+    timeAndAtmosphere: string;
+    colorPalette: string[];
+    consistencyRules: string;
+  };
+  characters: Array<{
+    id: string;
+    name: string;
+    role: string;
+    face: string;
+    hair: string;
+    outfit: string;
+    colors: string;
+    referenceImageUrl?: string;
+  }>;
+}): Promise<{ scenes: CinemaSceneApiResult[] }> {
+  return postJson('/api/cinema-studio', {
+    action: 'generate-scenes',
+    ...payload,
+  });
+}
+
+export function regenerateCinemaScene(payload: {
+  storyConcept: string;
+  visualStyle: AnimationStyle;
+  aspectRatio: AspectRatio;
+  world: {
+    worldName: string;
+    settingDescription: string;
+    timeAndAtmosphere: string;
+    colorPalette: string[];
+    consistencyRules: string;
+  };
+  characters: Array<{
+    id: string;
+    name: string;
+    role: string;
+    face: string;
+    hair: string;
+    outfit: string;
+    colors: string;
+    referenceImageUrl?: string;
+  }>;
+  scene: {
+    sceneNumber: number;
+    title: string;
+    cameraAngleMovement: string;
+    lightingMood: string;
+    dialogue: string;
+    voiceDirectionPrompt?: string;
+    sfxCue: string;
+    imagePrompt: string;
+  };
+  instruction?: string;
+}): Promise<{ scene: CinemaSceneApiResult }> {
+  return postJson('/api/cinema-studio', {
+    action: 'regenerate-scene',
+    ...payload,
+  });
+}
+

@@ -10,6 +10,12 @@ export type StudioView =
   | 'export';
 
 export type AnimationStyle =
+  | '3D Pixar Animation'
+  | 'Studio Ghibli Anime'
+  | 'Photorealistic Cinema'
+  | 'Cyberpunk'
+  | 'Claymation'
+  | 'Comic Noir'
   | 'Warm Storybook 3D'
   | 'Enchanted Storybook'
   | '3D Pixar-Style Cartoon'

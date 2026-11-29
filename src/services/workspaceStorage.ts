@@ -275,7 +275,7 @@ export async function saveCloudProject(
     .slice(0, 20)
     .map((id) => sanitizeId(String(id), 'char'));
   const safeScenes = (Array.isArray(project.scenes) ? project.scenes : [])
-    .slice(0, 24)
+    .slice(0, 60)
     .map(sanitizeSceneForFirestore);
 
   const editableFields = {

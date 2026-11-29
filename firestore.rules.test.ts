@@ -145,9 +145,24 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
     auth: { uid: 'user_abc', provider: 'password' },
     expectedResult: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Same-day daily credit ledger inflation attempt',
+    path: '/users/user_abc/creditLedger/daily',
+    operation: 'update',
+    auth: { uid: 'user_abc', provider: 'password' },
+    parentExists: true,
+    payload: {
+      creditsRemaining: 50,
+      resetDateKey: '2026-11-29',
+      lastDeductionAmount: 0,
+    },
+    expectedResult: 'PERMISSION_DENIED',
+  },
 ];
 
 export function verifyDirtyDozenSpec(): boolean {
-  return DIRTY_DOZEN_PAYLOADS.length === 12 &&
+  return DIRTY_DOZEN_PAYLOADS.length >= 12 &&
     DIRTY_DOZEN_PAYLOADS.every((item) => item.expectedResult === 'PERMISSION_DENIED');
 }
+

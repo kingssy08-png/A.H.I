@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  Bot,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
@@ -9,6 +10,7 @@ import {
   Gem,
   Image as ImageIcon,
   ImagePlus,
+  Layers,
   LogIn,
   LogOut,
   Mic,
@@ -23,12 +25,15 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 export type SidebarSectionId =
+  | 'cinema-studio'
+  | 'director'
   | 'create'
   | 'text-to-image'
   | 'text-to-video'
   | 'image-to-video'
   | 'background-remover'
   | 'story'
+  | 'flow-scenebuilder'
   | 'characters'
   | 'voice'
   | 'projects';
@@ -50,12 +55,15 @@ const MENU_ITEMS: Array<{
   label: string;
   icon: typeof Sparkles;
 }> = [
+  { id: 'cinema-studio', label: 'Cinema Studio', icon: Clapperboard },
+  { id: 'director', label: 'AI Director', icon: Bot },
   { id: 'create', label: 'Create', icon: Sparkles },
   { id: 'text-to-image', label: 'Text-to-Image', icon: ImageIcon },
   { id: 'text-to-video', label: 'Text-to-Video', icon: Video },
   { id: 'image-to-video', label: 'Image-to-Video', icon: ImagePlus },
   { id: 'background-remover', label: 'Background Remover', icon: Scissors },
   { id: 'story', label: 'Story & Episodes', icon: Film },
+  { id: 'flow-scenebuilder', label: 'Flow Scenebuilder', icon: Layers },
   { id: 'characters', label: 'Character Library', icon: Users },
   { id: 'voice', label: 'Voice & Lip-Sync', icon: Mic },
   { id: 'projects', label: 'My Projects', icon: FolderKanban },
@@ -216,9 +224,9 @@ export function CurvedFrostedSidebar({
             >
               <button
                 type="button"
-                onClick={() => onSelectSection('create')}
+                onClick={() => onSelectSection('cinema-studio')}
                 className="flex items-center gap-2.5 text-left cursor-pointer group shrink-0"
-                title="A.H.I Studio"
+                title="A.H.I — AI Cinema & Animation Studio"
               >
                 <span className="w-9 h-9 rounded-xl bg-[#2DD4BF] group-hover:bg-[#34D399] text-[#07090E] flex items-center justify-center shadow-[0_0_20px_rgba(45,212,191,0.3)] group-hover:scale-105 transition-all shrink-0">
                   <Clapperboard className="w-4 h-4 stroke-[2.3]" />

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
+  Clock,
   Download,
   Film,
   Loader2,
@@ -119,6 +120,262 @@ interface EpisodeTalkLine {
   shotAngle: TalkingShotAngle;
 }
 
+const EPISODE_DURATION_PRESETS: Array<{ label: string; seconds: number }> = [
+  { label: '30s (YouTube Short)', seconds: 30 },
+  { label: '1 min', seconds: 60 },
+  { label: '2 min', seconds: 120 },
+  { label: '3 min', seconds: 180 },
+  { label: '5 min', seconds: 300 },
+];
+
+function clampEpisodeDurationSeconds(rawSeconds: number): number {
+  if (!Number.isFinite(rawSeconds)) return 60;
+  return Math.min(600, Math.max(15, Math.round(rawSeconds)));
+}
+
+function formatEpisodeRuntime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins === 0) return `${secs}s`;
+  return secs === 0 ? `${mins}:00` : `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function calculateEpisodeScenePlan(targetSeconds: number): {
+  totalSeconds: number;
+  sceneCount: number;
+  minShotSec: number;
+  maxShotSec: number;
+  shotDurations: number[];
+} {
+  const totalSeconds = clampEpisodeDurationSeconds(targetSeconds);
+  const avgSceneSec =
+    totalSeconds <= 40
+      ? 6
+      : totalSeconds <= 150
+      ? 7
+      : totalSeconds <= 480
+      ? 8
+      : Math.ceil(totalSeconds / 60);
+  const maxAtFiveSec = Math.max(1, Math.floor(totalSeconds / 5));
+  const minScenes = Math.min(4, maxAtFiveSec);
+  const sceneCount = Math.min(60, Math.max(minScenes, Math.round(totalSeconds / avgSceneSec)));
+
+  const baseSec = Math.floor(totalSeconds / sceneCount);
+  const remainderSec = totalSeconds % sceneCount;
+  const shotDurations = Array.from({ length: sceneCount }, (_, i) =>
+    Math.max(5, Math.min(10, baseSec + (i < remainderSec ? 1 : 0)))
+  );
+
+  return {
+    totalSeconds,
+    sceneCount,
+    minShotSec: Math.min(...shotDurations),
+    maxShotSec: Math.max(...shotDurations),
+    shotDurations,
+  };
+}
+
+function resizeProjectScenesToDuration(
+  project: VideoProject,
+  targetSeconds: number,
+  characters: CharacterProfile[]
+): VideoProject {
+  const plan = calculateEpisodeScenePlan(targetSeconds);
+  const existing = project.scenes;
+  const fallbackCastIds =
+    project.characterIds?.length > 0
+      ? project.characterIds.slice(0, 2)
+      : characters.slice(0, 2).map((c) => c.id);
+
+  const nextScenes: Scene[] = plan.shotDurations.map((duration, idx) => {
+    const progressRatio = plan.sceneCount > 1 ? idx / (plan.sceneCount - 1) : 0;
+    const arcBeat =
+      STORY_BEATS[Math.min(STORY_BEATS.length - 1, Math.floor(progressRatio * STORY_BEATS.length))];
+    const existingScene = existing[idx];
+    if (existingScene) {
+      return {
+        ...existingScene,
+        sceneNumber: idx + 1,
+        storyBeat: existingScene.storyBeat || arcBeat,
+        durationSeconds: duration,
+      };
+    }
+
+    const template =
+      existing.length > 0
+        ? existing[Math.min(existing.length - 1, Math.floor(progressRatio * existing.length))]
+        : undefined;
+    const motion = CAMERA_MOTIONS[(idx % (CAMERA_MOTIONS.length - 1)) + 1] ?? 'Zoom In';
+    const basePrompt =
+      template?.visualPrompt?.trim() ||
+      project.storyIdea?.trim() ||
+      `${project.title} — ${arcBeat.toLowerCase()} sequence in ${project.style} animation style.`;
+
+    return {
+      id: `sc-${Date.now()}-${idx}`,
+      sceneNumber: idx + 1,
+      title: `${arcBeat} Shot ${idx + 1}`,
+      storyBeat: arcBeat,
+      durationSeconds: duration,
+      cameraAngle: idx % 2 === 0 ? 'Wide Establishing Shot' : 'Medium Shot',
+      cameraMotion: motion,
+      lightingMood: template?.lightingMood || 'Warm Golden Hour',
+      actionDescription: basePrompt,
+      visualPrompt: basePrompt,
+      narration: '',
+      assignedCharacterIds: template?.assignedCharacterIds?.length
+        ? template.assignedCharacterIds
+        : fallbackCastIds,
+      dialogueLines: [],
+      sfxCue: idx === plan.shotDurations.length - 1 ? 'Warm celebratory chime' : 'Soft ambient breeze',
+      sfxPresetId: idx === plan.shotDurations.length - 1 ? 'fanfare' : 'nature',
+      transition: 'Dissolve',
+    };
+  });
+
+  return {
+    ...project,
+    updatedAt: new Date().toISOString(),
+    scenes: nextScenes,
+  };
+}
+
+interface EpisodeTimePickerBarProps {
+  durationSeconds: number;
+  onChangeDuration: (nextSeconds: number) => void;
+  renderedClipsCount?: number;
+  compact?: boolean;
+}
+
+function EpisodeTimePickerBar({
+  durationSeconds,
+  onChangeDuration,
+  renderedClipsCount,
+  compact = false,
+}: EpisodeTimePickerBarProps) {
+  const plan = calculateEpisodeScenePlan(durationSeconds);
+  const [minText, setMinText] = useState(() => String(Math.floor(plan.totalSeconds / 60)));
+  const [secText, setSecText] = useState(() => String(plan.totalSeconds % 60));
+
+  useEffect(() => {
+    setMinText(String(Math.floor(plan.totalSeconds / 60)));
+    setSecText(String(plan.totalSeconds % 60));
+  }, [plan.totalSeconds]);
+
+  const commitCustomInputs = (nextMinRaw: string, nextSecRaw: string, enforceMinClamp: boolean) => {
+    const cleanMin = nextMinRaw.replace(/[^0-9]/g, '');
+    const cleanSec = nextSecRaw.replace(/[^0-9]/g, '');
+    setMinText(cleanMin);
+    setSecText(cleanSec);
+
+    const parsedMin = Math.min(10, Number(cleanMin || 0));
+    const parsedSec = Math.min(59, Number(cleanSec || 0));
+    const total = parsedMin * 60 + parsedSec;
+
+    if (total >= 15) {
+      onChangeDuration(clampEpisodeDurationSeconds(total));
+    } else if (enforceMinClamp) {
+      onChangeDuration(15);
+      setMinText('0');
+      setSecText('15');
+    }
+  };
+
+  const shotRangeLabel =
+    plan.minShotSec === plan.maxShotSec
+      ? `${plan.minShotSec}s/scene`
+      : `${plan.minShotSec}–${plan.maxShotSec}s/scene`;
+
+  return (
+    <div
+      className={`relative z-50 pointer-events-auto rounded-2xl border border-white/10 bg-[#07090E]/85 ${
+        compact ? 'p-3' : 'p-4'
+      } space-y-3`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[#F8FAFC] inline-flex items-center gap-1.5">
+          <Clock className="w-3.5 h-3.5 text-[#2DD4BF]" />
+          Episode Duration &amp; Scene Pacing
+        </span>
+
+        {/* Real-Time Episode Runtime & Scene Count Badge */}
+        <div
+          data-testid="episode-runtime-badge"
+          className="inline-flex flex-wrap items-center gap-1.5 px-3 py-1 rounded-xl bg-[#2DD4BF]/15 border border-[#2DD4BF]/45 text-[11px] font-bold text-[#2DD4BF] tabular-nums"
+        >
+          <span>{formatEpisodeRuntime(plan.totalSeconds)}</span>
+          <span className="opacity-60">·</span>
+          <span>{plan.sceneCount} scenes</span>
+          <span className="opacity-60">·</span>
+          <span className="font-semibold text-[#F8FAFC]/90">{shotRangeLabel}</span>
+          {typeof renderedClipsCount === 'number' && (
+            <>
+              <span className="opacity-60">·</span>
+              <span className="font-semibold text-[#94A3B8]">
+                {renderedClipsCount}/{plan.sceneCount} Ready
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {EPISODE_DURATION_PRESETS.map((preset) => {
+          const isSelected = plan.totalSeconds === preset.seconds;
+          return (
+            <button
+              key={preset.seconds}
+              type="button"
+              onClick={() => onChangeDuration(preset.seconds)}
+              className={`relative z-50 pointer-events-auto touch-manipulation select-none px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer ${
+                isSelected
+                  ? 'bg-[#2DD4BF] border-[#2DD4BF] text-[#07090E] shadow-[0_0_16px_rgba(45,212,191,0.28)]'
+                  : 'bg-[rgba(17,22,33,0.9)] border-white/15 hover:border-[#2DD4BF]/55 text-[#F8FAFC]'
+              }`}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+
+        {/* Custom Minutes / Seconds Input Box */}
+        <div className="relative z-50 pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[rgba(17,22,33,0.92)] border border-white/15 focus-within:border-[#2DD4BF]/70">
+          <span className="text-[11px] font-medium text-[#94A3B8] pr-0.5">Custom</span>
+          <label className="inline-flex items-center gap-1">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={10}
+              aria-label="Custom episode minutes"
+              value={minText}
+              onChange={(e) => commitCustomInputs(e.target.value, secText, false)}
+              onBlur={() => commitCustomInputs(minText, secText, true)}
+              className="w-11 bg-[#07090E] border border-white/15 focus:border-[#2DD4BF] rounded-lg px-1.5 py-1 text-center text-xs font-bold text-[#F8FAFC] tabular-nums focus:outline-none"
+            />
+            <span className="text-[11px] text-[#94A3B8]">m</span>
+          </label>
+          <label className="inline-flex items-center gap-1">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={59}
+              aria-label="Custom episode seconds"
+              value={secText}
+              onChange={(e) => commitCustomInputs(minText, e.target.value, false)}
+              onBlur={() => commitCustomInputs(minText, secText, true)}
+              className="w-11 bg-[#07090E] border border-white/15 focus:border-[#2DD4BF] rounded-lg px-1.5 py-1 text-center text-xs font-bold text-[#F8FAFC] tabular-nums focus:outline-none"
+            />
+            <span className="text-[11px] text-[#94A3B8]">s</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StoryEpisodesView({
   activeProject,
   projects,
@@ -135,7 +392,10 @@ export function StoryEpisodesView({
   const [showBibleOpen, setShowBibleOpen] = useState(false);
 
   const [topic, setTopic] = useState(activeProject.storyIdea || '');
-  const [lengthMode, setLengthMode] = useState<'short' | 'episode'>('episode');
+  const [targetDurationSeconds, setTargetDurationSeconds] = useState<number>(() => {
+    const projectTotal = activeProject.scenes.reduce((acc, s) => acc + (s.durationSeconds || 6), 0);
+    return projectTotal >= 15 ? clampEpisodeDurationSeconds(projectTotal) : 60;
+  });
   const [style, setStyle] = useState<AnimationStyle>(
     showBible.lockVisualStyle ? showBible.visualStyle : activeProject.style
   );
@@ -381,7 +641,7 @@ export function StoryEpisodesView({
     setErrorMsg(null);
     setIsDrafting(true);
     try {
-      const targetDurationSeconds = lengthMode === 'short' ? 28 : 48;
+      const episodePlan = calculateEpisodeScenePlan(targetDurationSeconds);
       const castPool = characters.filter((c) => selectedCastIds.includes(c.id));
       const castForPrompt = castPool.length > 0 ? castPool : characters.slice(0, 3);
       const effectiveStyle = showBible.lockVisualStyle ? showBible.visualStyle : style;
@@ -389,7 +649,7 @@ export function StoryEpisodesView({
       const generated = await generateScript({
         storyIdea: topic.trim(),
         style: effectiveStyle,
-        targetDurationSeconds,
+        targetDurationSeconds: episodePlan.totalSeconds,
         aspectRatio,
         cameraMotion: 'Zoom In',
         kidsShowMode: true,
@@ -411,31 +671,43 @@ export function StoryEpisodesView({
 
       const preset = STYLE_PRESETS.find((s) => s.id === effectiveStyle);
       const now = new Date().toISOString();
-      const newScenes: Scene[] = (generated.scenes ?? []).map((sc, idx) => ({
-        id: `sc-${Date.now()}-${idx}`,
-        sceneNumber: idx + 1,
-        title: sc.title || `Scene ${idx + 1}`,
-        storyBeat: sc.storyBeat || STORY_BEATS[idx % STORY_BEATS.length],
-        durationSeconds: Math.max(5, Math.min(8, Number(sc.durationSeconds) || 6)),
-        cameraAngle: sc.cameraAngle || 'Medium Shot',
-        cameraMotion: sc.cameraMotion || 'Zoom In',
-        lightingMood: sc.lightingMood || 'Warm Golden Hour',
-        actionDescription: sc.actionDescription || '',
-        visualPrompt: sc.visualPrompt || sc.actionDescription || '',
-        narration: sc.narration || '',
-        assignedCharacterIds: Array.isArray(sc.assignedCharacterIds)
-          ? sc.assignedCharacterIds
-          : castForPrompt.slice(0, 2).map((c) => c.id),
-        dialogueLines: (sc.dialogueLines ?? []).map((dl, dIdx) => ({
-          id: `dl-${Date.now()}-${idx}-${dIdx}`,
-          speaker: dl.speaker || 'Narrator',
-          emotion: dl.emotion || 'Neutral',
-          line: dl.line || '',
-        })),
-        sfxCue: sc.sfxCue || '',
-        sfxPresetId: sc.sfxPresetId || 'none',
-        transition: sc.transition || 'Cut',
-      }));
+      const rawScenes = generated.scenes ?? [];
+      const newScenes: Scene[] = episodePlan.shotDurations.map((durationSec, idx) => {
+        const sc =
+          rawScenes[idx] ??
+          rawScenes[Math.min(Math.max(0, rawScenes.length - 1), Math.floor((idx / episodePlan.sceneCount) * rawScenes.length))];
+        const progressRatio = episodePlan.sceneCount > 1 ? idx / (episodePlan.sceneCount - 1) : 0;
+        const arcBeat =
+          STORY_BEATS[Math.min(STORY_BEATS.length - 1, Math.floor(progressRatio * STORY_BEATS.length))];
+        return {
+          id: `sc-${Date.now()}-${idx}`,
+          sceneNumber: idx + 1,
+          title: sc?.title || `${arcBeat} Shot ${idx + 1}`,
+          storyBeat: sc?.storyBeat || arcBeat,
+          durationSeconds: durationSec,
+          cameraAngle: sc?.cameraAngle || 'Medium Shot',
+          cameraMotion: sc?.cameraMotion || 'Zoom In',
+          lightingMood: sc?.lightingMood || 'Warm Golden Hour',
+          actionDescription: sc?.actionDescription || topic.trim(),
+          visualPrompt: sc?.visualPrompt || sc?.actionDescription || topic.trim(),
+          narration: idx < rawScenes.length ? sc?.narration || '' : '',
+          assignedCharacterIds: Array.isArray(sc?.assignedCharacterIds)
+            ? sc.assignedCharacterIds
+            : castForPrompt.slice(0, 2).map((c) => c.id),
+          dialogueLines:
+            idx < rawScenes.length
+              ? (sc?.dialogueLines ?? []).map((dl, dIdx) => ({
+                  id: `dl-${Date.now()}-${idx}-${dIdx}`,
+                  speaker: dl.speaker || 'Narrator',
+                  emotion: dl.emotion || 'Neutral',
+                  line: dl.line || '',
+                }))
+              : [],
+          sfxCue: sc?.sfxCue || '',
+          sfxPresetId: sc?.sfxPresetId || 'none',
+          transition: sc?.transition || 'Cut',
+        };
+      });
 
       const newProj: VideoProject = {
         id: `proj-${Date.now()}`,
@@ -619,6 +891,11 @@ export function StoryEpisodesView({
   const readyScenesWithClips = activeProject.scenes.filter((s) => Boolean(s.generatedVideoUrl));
   const previewScene =
     episodePreviewIndex !== null ? readyScenesWithClips[episodePreviewIndex] ?? null : null;
+  const activeProjectTotalSeconds = activeProject.scenes.reduce(
+    (acc, s) => acc + Math.max(1, Number(s.durationSeconds) || 6),
+    0
+  );
+  const setupScenePlan = calculateEpisodeScenePlan(targetDurationSeconds);
 
   return (
     <div className="max-w-5xl mx-auto space-y-5 pb-20">
@@ -953,68 +1230,45 @@ export function StoryEpisodesView({
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-[#F8FAFC]">Episode Length</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setLengthMode('short')}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    lengthMode === 'short'
-                      ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/60 text-[#F8FAFC]'
-                      : 'bg-[#07090E]/75 border-white/10 hover:border-[#2DD4BF]/35 text-[#94A3B8]'
-                  }`}
+          <div className="space-y-4">
+            <EpisodeTimePickerBar
+              durationSeconds={targetDurationSeconds}
+              onChangeDuration={setTargetDurationSeconds}
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-[#F8FAFC]">
+                  Visual Style {showBible.lockVisualStyle ? '(Locked by Bible)' : ''}
+                </label>
+                <select
+                  value={showBible.lockVisualStyle ? showBible.visualStyle : style}
+                  disabled={showBible.lockVisualStyle}
+                  onChange={(e) => setStyle(e.target.value as AnimationStyle)}
+                  className="w-full bg-[#07090E]/75 border border-white/10 disabled:opacity-70 rounded-xl px-3.5 py-3 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#2DD4BF]/60"
                 >
-                  <div className="text-xs font-semibold">Mini Short</div>
-                  <div className="text-[11px] opacity-80 mt-0.5">5 Beats · ~30s</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLengthMode('episode')}
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    lengthMode === 'episode'
-                      ? 'bg-[#2DD4BF]/15 border-[#2DD4BF]/60 text-[#F8FAFC]'
-                      : 'bg-[#07090E]/75 border-white/10 hover:border-[#2DD4BF]/35 text-[#94A3B8]'
-                  }`}
-                >
-                  <div className="text-xs font-semibold">Show Episode</div>
-                  <div className="text-[11px] opacity-80 mt-0.5">7 Shots · ~50s</div>
-                </button>
+                  {SIMPLE_STYLES.map((s) => (
+                    <option key={s.value} value={s.value} className="bg-[#0B0F18]">
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-[#F8FAFC]">
-                Visual Style {showBible.lockVisualStyle ? '(Locked by Bible)' : ''}
-              </label>
-              <select
-                value={showBible.lockVisualStyle ? showBible.visualStyle : style}
-                disabled={showBible.lockVisualStyle}
-                onChange={(e) => setStyle(e.target.value as AnimationStyle)}
-                className="w-full bg-[#07090E]/75 border border-white/10 disabled:opacity-70 rounded-xl px-3.5 py-3 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#2DD4BF]/60"
-              >
-                {SIMPLE_STYLES.map((s) => (
-                  <option key={s.value} value={s.value} className="bg-[#0B0F18]">
-                    {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-[#F8FAFC]">Video Size</label>
-              <select
-                value={aspectRatio}
-                onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
-                className="w-full bg-[#07090E]/75 border border-white/10 rounded-xl px-3.5 py-3 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#2DD4BF]/60"
-              >
-                {SIMPLE_SIZES.map((sz) => (
-                  <option key={sz.value} value={sz.value} className="bg-[#0B0F18]">
-                    {sz.label}
-                  </option>
-                ))}
-              </select>
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-[#F8FAFC]">Video Size</label>
+                <select
+                  value={aspectRatio}
+                  onChange={(e) => setAspectRatio(e.target.value as AspectRatio)}
+                  className="w-full bg-[#07090E]/75 border border-white/10 rounded-xl px-3.5 py-3 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#2DD4BF]/60"
+                >
+                  {SIMPLE_SIZES.map((sz) => (
+                    <option key={sz.value} value={sz.value} className="bg-[#0B0F18]">
+                      {sz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -1030,17 +1284,17 @@ export function StoryEpisodesView({
             <button
               type="submit"
               disabled={isDrafting || !topic.trim()}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#2DD4BF] hover:bg-[#34D399] disabled:opacity-45 text-[#07090E] text-xs font-bold shadow-[0_0_22px_rgba(45,212,191,0.22)] cursor-pointer transition-colors"
+              className="relative z-50 inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#2DD4BF] hover:bg-[#34D399] disabled:opacity-45 text-[#07090E] text-xs font-bold shadow-[0_0_22px_rgba(45,212,191,0.22)] cursor-pointer transition-colors"
             >
               {isDrafting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Drafting 5-Beat Episode...
+                  Drafting {setupScenePlan.sceneCount}-Scene Episode...
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  Draft 5-Beat Episode
+                  Draft {setupScenePlan.sceneCount}-Scene Episode ({formatEpisodeRuntime(setupScenePlan.totalSeconds)})
                 </>
               )}
             </button>
@@ -1051,7 +1305,7 @@ export function StoryEpisodesView({
               <AhiGenerationLoader
                 mode="episode"
                 progress={62}
-                statusMessage="AI Showrunner building 5-beat arc, casting characters & assigning Foley..."
+                statusMessage={`AI Showrunner building ${setupScenePlan.sceneCount}-scene (${formatEpisodeRuntime(setupScenePlan.totalSeconds)}) episode & casting characters...`}
               />
             </div>
           )}
@@ -1107,16 +1361,26 @@ export function StoryEpisodesView({
             </div>
           </div>
 
-          {/* Interactive Cinema Timeline Strip */}
-          <div className="bg-[rgba(17,22,33,0.72)] backdrop-blur-2xl border border-white/10 rounded-2xl p-3 space-y-2.5">
+          {/* Interactive Cinema Timeline & Storyboard Duration Bar */}
+          <div className="relative z-50 pointer-events-auto bg-[rgba(17,22,33,0.72)] backdrop-blur-2xl border border-white/10 rounded-2xl p-3 sm:p-4 space-y-3">
+            <EpisodeTimePickerBar
+              compact
+              durationSeconds={activeProjectTotalSeconds}
+              renderedClipsCount={readyClipsCount}
+              onChangeDuration={(nextSec) => {
+                setTargetDurationSeconds(nextSec);
+                onUpdateProject(resizeProjectScenesToDuration(activeProject, nextSec, characters));
+              }}
+            />
+
             <div className="flex items-center justify-between text-[11px] text-[#94A3B8] px-1">
               <span className="font-semibold text-[#F8FAFC] flex items-center gap-1.5">
                 <Clapperboard className="w-3.5 h-3.5 text-[#2DD4BF]" />
                 Cinema Shot Timeline
               </span>
-              <span className="tabular-nums">
-                {activeProject.scenes.reduce((acc, s) => acc + s.durationSeconds, 0)}s Total ·{' '}
-                {readyClipsCount}/{activeProject.scenes.length} Rendered
+              <span className="tabular-nums font-medium text-[#F8FAFC]/90">
+                {formatEpisodeRuntime(activeProjectTotalSeconds)} ({activeProjectTotalSeconds}s) ·{' '}
+                {activeProject.scenes.length} Scenes · {readyClipsCount}/{activeProject.scenes.length} Rendered
               </span>
             </div>
 

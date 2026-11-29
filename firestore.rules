@@ -162,7 +162,7 @@ service cloud.firestore {
         && data.suggestedMusicMood is string && data.suggestedMusicMood.size() <= 120
         && data.selectedMusicId is string && data.selectedMusicId.size() <= 128
         && isStringListWithin(data.characterIds, 20, 128)
-        && isMapListWithin(data.scenes, 24)
+        && isMapListWithin(data.scenes, 60)
         && data.thumbnailUrl is string && data.thumbnailUrl.size() <= 200000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -225,6 +225,26 @@ service cloud.firestore {
         && data.style is string && data.style.size() >= 1 && data.style.size() <= 40
         && isValidAspectRatio(data.aspectRatio)
         && data.mediaUrl is string && data.mediaUrl.size() <= 300000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyCreditLedger(data, userId, ledgerId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'creditsRemaining', 'resetDateKey', 'lastDeductionAmount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'creditsRemaining', 'resetDateKey', 'lastDeductionAmount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == ledgerId
+        && data.id == 'daily'
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.creditsRemaining is int && data.creditsRemaining >= 0 && data.creditsRemaining <= 50
+        && data.resetDateKey is string && data.resetDateKey.size() == 10 && data.resetDateKey.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$')
+        && data.lastDeductionAmount is int && data.lastDeductionAmount >= 0 && data.lastDeductionAmount <= 50
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -405,6 +425,54 @@ service cloud.firestore {
 
         allow delete: if isValidId(userId)
           && isValidId(creationId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid
+          && hasWorkspaceParent(userId);
+      }
+
+      // ── /users/{userId}/creditLedger/{ledgerId} ─────────────────────────
+      match /creditLedger/{ledgerId} {
+        allow get: if isValidId(userId) && isValidId(ledgerId) && isOwner(userId) && (resource == null || existing().ownerId == request.auth.uid);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(ledgerId)
+          && isValidDailyCreditLedger(incoming(), userId, ledgerId)
+          && incoming().creditsRemaining == 50
+          && incoming().lastDeductionAmount == 0
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceParent(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(ledgerId)
+          && isValidDailyCreditLedger(incoming(), userId, ledgerId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasWorkspaceParent(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'creditsRemaining', 'resetDateKey', 'lastDeductionAmount', 'updatedAt'
+          ])
+          && (
+            (
+              incoming().resetDateKey == existing().resetDateKey
+              && incoming().creditsRemaining <= existing().creditsRemaining
+              && incoming().lastDeductionAmount == existing().creditsRemaining - incoming().creditsRemaining
+            )
+            ||
+            (
+              incoming().resetDateKey > existing().resetDateKey
+              && incoming().creditsRemaining <= 50
+              && incoming().lastDeductionAmount == 50 - incoming().creditsRemaining
+            )
+          );
+
+        allow delete: if isValidId(userId)
+          && isValidId(ledgerId)
           && isOwner(userId)
           && existing().ownerId == request.auth.uid
           && hasWorkspaceParent(userId);

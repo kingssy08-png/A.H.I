@@ -14,6 +14,12 @@ dotenv.config();
 const execFileAsync = promisify(execFile);
 
 const ALLOWED_STYLES = [
+  '3D Pixar Animation',
+  'Studio Ghibli Anime',
+  'Photorealistic Cinema',
+  'Cyberpunk',
+  'Claymation',
+  'Comic Noir',
   'Warm Storybook 3D',
   'Enchanted Storybook',
   '3D Pixar-Style Cartoon',
@@ -213,6 +219,17 @@ const PREMIUM_3D_ANIMATION_BENCHMARK =
   'theatrical feature-film-quality 3D animated movie frame, beautifully sculpted stylized characters with natural proportions, expressive faces, detailed irises with corneal catchlights, individually sculpted eyebrows and eyelashes, realistic hair strands/braids and tactile fur textures, warm subsurface skin shading with amber bounce light, tactile woven fabrics and subtle brushed metal PBR surface shaders, physically based global illumination, soft ambient occlusion, natural grounded contact shadows, rich atmospheric environments with realistic depth perspective and shallow depth-of-field bokeh, professional cinematic color grading—strictly avoid flat 2D cartoon, avoid low-poly models, avoid blurry textures, avoid photorealistic uncanny valleys, avoid glossy plastic AI skin';
 
 const STYLE_PROMPT_DIRECTIVES: Record<string, string> = {
+  '3D Pixar Animation': PREMIUM_3D_ANIMATION_BENCHMARK,
+  'Studio Ghibli Anime':
+    'hand-painted Studio Ghibli theatrical anime aesthetic, lush watercolor gouache skies and billowing cumulus clouds, nostalgic warm sunlight filtering through swaying grass and foliage, expressive cel-shaded characters with gentle hand-crafted linework, poetic serene cinema atmosphere',
+  'Photorealistic Cinema':
+    '35mm anamorphic theatrical live-action cinema, Arri Alexa film grain, physically accurate global illumination, natural skin tones, deep volumetric atmosphere, shallow depth-of-field bokeh, dramatic cinematic color grading',
+  Cyberpunk:
+    'high-contrast cyberpunk neo-noir metropolis, rain-slicked asphalt reflecting electric cyan, amber, and magenta signage, dense atmospheric steam and volumetric neon shafts, intricate futuristic techwear and cybernetic details, anamorphic lens flare',
+  Claymation:
+    'tactile handcrafted stop-motion claymation miniature cinema, visible subtle thumbprints on sculpted matte plasticine characters, miniature felt and wood props, soft warm practical studio spotlighting, shallow macro tilt-shift depth of field',
+  'Comic Noir':
+    'stylized graphic-novel comic noir, stark chiaroscuro ink shadows, crisp cross-hatched outlines, dramatic Venetian-blind silhouettes, muted slate monochrome with selective crimson or amber accent highlights, high-contrast detective cinema framing',
   'Warm Storybook 3D': `${WARM_STORYBOOK_3D_FRAMING}, ${WARM_STORYBOOK_3D_MODIFIERS}`,
   'Enchanted Storybook': ENCHANTED_STORYBOOK_DIRECTIVES,
   '3D Pixar-Style Cartoon': PREMIUM_3D_ANIMATION_BENCHMARK,
@@ -1585,6 +1602,9 @@ async function renderServerCinemaMotionMp4(options: {
   }
 }
 
+let cloudflareQuotaCooldownUntil = 0;
+const CLOUDFLARE_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
 async function runCloudflareFluxImage(
   fullPrompt: string,
   aspectRatio: string,
@@ -1599,6 +1619,9 @@ async function runCloudflareFluxImage(
   width: number;
   height: number;
 }> {
+  if (Date.now() < cloudflareQuotaCooldownUntil) {
+    throw new Error('Cloudflare Workers AI daily free limit reached');
+  }
   const started = Date.now();
   const cfDims = CLOUDFLARE_DIMENSIONS_BY_RATIO[aspectRatio] ?? CLOUDFLARE_DIMENSIONS_BY_RATIO['16:9'];
   const isWarmStorybook = fullPrompt.includes('Pro-Mist 1/2');
@@ -1631,6 +1654,9 @@ async function runCloudflareFluxImage(
         cfRes.status === 429 ||
         cfRes.status === 402 ||
         /limit|quota|rate|neurons|exceeded|daily/i.test(errBody);
+      if (isQuota) {
+        cloudflareQuotaCooldownUntil = Date.now() + CLOUDFLARE_QUOTA_COOLDOWN_MS;
+      }
       throw new Error(
         isQuota
           ? 'Cloudflare Workers AI daily free limit reached'
@@ -1743,15 +1769,19 @@ async function runCloudflareFluxImage(
       return await runFlux2Attempt(m, Boolean(referenceImage));
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
-      console.warn(`[CloudflareFlux] ${m.id} (ref=${Boolean(referenceImage)}) failed: ${lastErr}`);
-      if (/daily free limit/i.test(lastErr)) throw new Error(lastErr);
+      if (/daily free limit/i.test(lastErr)) {
+        cloudflareQuotaCooldownUntil = Date.now() + CLOUDFLARE_QUOTA_COOLDOWN_MS;
+        throw new Error(lastErr);
+      }
       if (referenceImage) {
         try {
           return await runFlux2Attempt(m, false);
         } catch (retryErr) {
           lastErr = retryErr instanceof Error ? retryErr.message : String(retryErr);
-          console.warn(`[CloudflareFlux] ${m.id} (text-only retry) failed: ${lastErr}`);
-          if (/daily free limit/i.test(lastErr)) throw new Error(lastErr);
+          if (/daily free limit/i.test(lastErr)) {
+            cloudflareQuotaCooldownUntil = Date.now() + CLOUDFLARE_QUOTA_COOLDOWN_MS;
+            throw new Error(lastErr);
+          }
         }
       }
     }
@@ -1801,8 +1831,10 @@ async function runCloudflareFluxImage(
       return await parseCloudflareResponse(cfRes, m.id);
     } catch (err) {
       lastErr = err instanceof Error ? err.message : String(err);
-      console.warn(`[CloudflareJson] ${m.id} failed: ${lastErr}`);
-      if (/daily free limit/i.test(lastErr)) throw new Error(lastErr);
+      if (/daily free limit/i.test(lastErr)) {
+        cloudflareQuotaCooldownUntil = Date.now() + CLOUDFLARE_QUOTA_COOLDOWN_MS;
+        throw new Error(lastErr);
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -1821,6 +1853,7 @@ async function runDirectHuggingFaceImage(
   // Active models supported on HF Inference Router (hf-inference)
   const models = [
     'stabilityai/stable-diffusion-3-medium-diffusers',
+    'black-forest-labs/FLUX.1-schnell',
   ];
 
   // Clamp SD3 dims cleanly to multiples of 64 within 1024px budget
@@ -2078,11 +2111,8 @@ async function enhanceCinemaVideoPrompt(options: {
             allowExactSingleFrame && Boolean(parsed.canStartFromSingleImageFrame),
         };
       }
-    } catch (err) {
-      console.warn(
-        `[CinemaPromptEnhancer] ${candidate.model} unavailable:`,
-        err instanceof Error ? err.message.slice(0, 160) : String(err)
-      );
+    } catch {
+      // Silent failover to next Gemini model or fallback prompt
     }
   }
 
@@ -2273,22 +2303,80 @@ async function buildTalkingSceneCompositingPrompt(options: {
   return fallbackComposite;
 }
 
+function inferVoiceNameFromDirection(
+  direction: string,
+  requestedVoice?: string
+): (typeof ALLOWED_VOICES)[number] {
+  if (
+    requestedVoice &&
+    requestedVoice !== 'Auto' &&
+    ALLOWED_VOICES.includes(requestedVoice as (typeof ALLOWED_VOICES)[number])
+  ) {
+    return requestedVoice as (typeof ALLOWED_VOICES)[number];
+  }
+
+  const lower = direction.toLowerCase();
+  if (
+    /\b(wizard|elder|ancient|deep|gravitas|gravelly|villain|dark|ominous|dramatic|baritone|menacing|gruff)\b/.test(
+      lower
+    )
+  ) {
+    return 'Charon';
+  }
+  if (
+    /\b(hero|heroic|shout|shouting|angry|commanding|fierce|bold|warrior|battle|yell|furious)\b/.test(
+      lower
+    )
+  ) {
+    return 'Fenrir';
+  }
+  if (
+    /\b(cheerful|bright|youthful|child|kid|playful|excited|bubbly|fast|upbeat|energetic|mischievous)\b/.test(
+      lower
+    )
+  ) {
+    return 'Puck';
+  }
+  if (
+    /\b(soft|softly|whisper|whispering|breathless|nervous|gentle|soothing|tender|nostalgic|calm|lullaby|intimate|sad|fragile)\b/.test(
+      lower
+    )
+  ) {
+    return 'Zephyr';
+  }
+  return 'Kore';
+}
+
 async function synthesizeTalkingVoiceAudio(
   dialogue: string,
   voicePreset: TalkingVoicePreset,
   lockedProfile?: {
     voiceName?: string;
     voiceStyle?: string;
+    voiceDirectionPrompt?: string;
+    sceneMood?: string;
     voicePitch?: number;
     voiceSpeed?: number;
   }
-): Promise<{ audioBase64: string; mimeType: string; voiceLabel: string }> {
+): Promise<{
+  audioBase64: string;
+  mimeType: string;
+  voiceLabel: string;
+  modelUsed?: string;
+}> {
   const spec = TALKING_VOICE_MAP[voicePreset] ?? TALKING_VOICE_MAP.female;
-  const chosenVoice =
-    lockedProfile?.voiceName &&
-    ALLOWED_VOICES.includes(lockedProfile.voiceName as (typeof ALLOWED_VOICES)[number])
-      ? (lockedProfile.voiceName as (typeof ALLOWED_VOICES)[number])
-      : spec.voiceName;
+  const customDirection = (lockedProfile?.voiceDirectionPrompt || '').trim();
+  const baseStyle = (lockedProfile?.voiceStyle || '').trim();
+  const moodHint = (lockedProfile?.sceneMood || '').trim();
+
+  const directionForVoiceMatch = [customDirection, baseStyle, moodHint]
+    .filter(Boolean)
+    .join(' ');
+  const chosenVoice = inferVoiceNameFromDirection(
+    directionForVoiceMatch,
+    lockedProfile?.voiceName || spec.voiceName
+  );
+
   const pitchHint =
     typeof lockedProfile?.voicePitch === 'number' && lockedProfile.voicePitch !== 1
       ? lockedProfile.voicePitch > 1.06
@@ -2305,57 +2393,91 @@ async function synthesizeTalkingVoiceAudio(
         ? ', calm measured pacing'
         : ''
       : '';
-  const combinedStyle = `${lockedProfile?.voiceStyle?.trim() || spec.styleInstruction}${pitchHint}${speedHint}`.slice(
-    0,
-    240
-  );
+
+  // Prioritize custom prompt-driven acting direction over generic presets
+  const primaryDirection = customDirection || baseStyle || spec.styleInstruction;
+  const combinedStyle = [
+    primaryDirection,
+    customDirection && baseStyle && !customDirection.includes(baseStyle) ? baseStyle : '',
+    moodHint ? `Scene atmosphere: ${moodHint}` : '',
+  ]
+    .filter(Boolean)
+    .join('. ')
+    .concat(`${pitchHint}${speedHint}`)
+    .slice(0, 420);
+
   const apiKey = process.env.GEMINI_API_KEY?.trim();
+  let lastTtsErr = '';
 
   if (apiKey) {
-    try {
-      const ai = getGeminiClient();
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: 'gemini-3.8-flash-lite-tts',
-          contents: [
-            {
-              role: 'user',
-              parts: [
+    const ai = getGeminiClient();
+    // Use flagship Voice Design / expressive model first when prompt-driven acting direction is given
+    const ttsModelsToTry =
+      customDirection.length > 0
+        ? (['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const)
+        : (['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const);
+
+    for (const ttsModel of ttsModelsToTry) {
+      for (const useSpeechMetadata of [true, false]) {
+        try {
+          const partPayload = useSpeechMetadata
+            ? {
+                text: dialogue.trim().slice(0, 1200),
+                speechMetadata: {
+                  style: combinedStyle,
+                },
+              }
+            : {
+                text: combinedStyle
+                  ? `Speak in this exact vocal style and mood (${combinedStyle}): ${dialogue.trim().slice(0, 1100)}`
+                  : dialogue.trim().slice(0, 1200),
+              };
+
+          const response = await withTimeout(
+            ai.models.generateContent({
+              model: ttsModel,
+              contents: [
                 {
-                  text: dialogue.trim().slice(0, 1200),
-                  speechMetadata: {
-                    style: combinedStyle,
-                  },
+                  role: 'user',
+                  parts: [partPayload],
                 },
               ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: chosenVoice },
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: chosenVoice },
+                  },
+                },
               },
-            },
-          },
-        }),
-        18000,
-        'Voice synthesis timed out.'
-      );
+            }),
+            20000,
+            'Voice synthesis timed out.'
+          );
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (base64Audio) {
-        return {
-          audioBase64: base64Audio,
-          mimeType: 'audio/wav',
-          voiceLabel: chosenVoice,
-        };
+          const audioPart = response.candidates?.[0]?.content?.parts?.find(
+            (p) => Boolean(p?.inlineData?.data)
+          );
+          const base64Audio = audioPart?.inlineData?.data;
+          if (base64Audio) {
+            return {
+              audioBase64: base64Audio,
+              mimeType: audioPart?.inlineData?.mimeType || 'audio/wav',
+              voiceLabel: chosenVoice,
+              modelUsed: ttsModel,
+            };
+          }
+        } catch (err) {
+          lastTtsErr = err instanceof Error ? err.message : String(err);
+          console.error(`[AHI TTS] ${ttsModel} (meta=${useSpeechMetadata}) failed:`, lastTtsErr);
+          if (useSpeechMetadata && !/speechMetadata|Unknown name|INVALID_ARGUMENT/i.test(lastTtsErr)) {
+            break;
+          }
+        }
       }
-    } catch (err) {
-      console.warn(
-        '[TalkingSceneTTS] Gemini TTS unavailable, trying open-source HF TTS:',
-        err instanceof Error ? err.message.slice(0, 140) : String(err)
-      );
+    }
+    if (lastTtsErr) {
+      console.error('[AHI TTS] All Gemini TTS attempts failed. Last error:', lastTtsErr);
     }
   }
 
@@ -2409,7 +2531,9 @@ async function synthesizeTalkingVoiceAudio(
   }
 
   throw new Error(
-    'Could not synthesize spoken audio right now. Try uploading or recording your own voice clip in the Dialogue slot.'
+    lastTtsErr
+      ? `Voice synthesis failed upstream: ${lastTtsErr.slice(0, 260)}`
+      : 'Could not synthesize spoken audio right now. Try uploading or recording your own voice clip in the Dialogue slot.'
   );
 }
 
@@ -3346,8 +3470,8 @@ async function runResilientImageGeneration(
     }
   }
 
-  // 1. Primary Image Engine: Cloudflare Workers AI FIRST (10,000 free neurons/day, zero ZeroGPU limits)
-  if (cfCreds) {
+  // 1. Primary Image Engine: Cloudflare Workers AI FIRST (skip cleanly during daily quota cooldown)
+  if (cfCreds && Date.now() >= cloudflareQuotaCooldownUntil) {
     stepNum++;
     const nodeLabel = 'Cloudflare Workers AI';
     onStatus?.({
@@ -3640,6 +3764,678 @@ export async function handleHealthRequest(): Promise<Response> {
   }
 }
 
+export async function handleProvidersRequest(): Promise<Response> {
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const hasCloudflare = Boolean(getCloudflareCredentials());
+  const hasHf = Boolean(getHfToken());
+
+  return Response.json({
+    strictFreeMode: true,
+    adminPaidAuthorized: false,
+    paidEndpointsBlocked: [
+      'gemini-4-carbon',
+      'gemini-4-neon',
+      'gemini-4-argon',
+      'gemini-nano-banana-2.1',
+      'gemini-3.1-flash-lite-image',
+      'gemini-3-pro-image',
+      'gemini-omni-1.2-flash',
+      'genie-4',
+      'lyria-3-clip',
+      'lyria-3-pro',
+    ],
+    providers: {
+      brain: {
+        activeId: 'gemini-4-hydrogen-free',
+        model: 'gemini-4-hydrogen',
+        fallbackModel: 'gemini-3.1-flash-lite',
+        tier: 'free',
+        configured: hasGemini,
+      },
+      image: {
+        activeId: 'cloudflare-flux-free',
+        model: hasCloudflare ? '@cf/black-forest-labs/flux-1-schnell' : 'hf-free-flux-router',
+        tier: 'free',
+        configured: hasCloudflare || hasHf,
+      },
+      video: {
+        activeId: 'hf-cinema-motion-free',
+        model: 'hf-free-video + cinema-motion-wasm',
+        tier: 'free',
+        configured: true,
+      },
+      voice: {
+        activeId: 'gemini-tts-free',
+        model: 'gemini-3.8-flash-lite-tts',
+        fallbackModel: 'web-speech-api',
+        tier: 'free',
+        configured: true,
+      },
+    },
+  });
+}
+
+const ALLOWED_BRAIN_ACTION_TYPES = [
+  'create_character',
+  'generate_image',
+  'generate_video',
+  'create_episode',
+  'add_scene',
+  'update_scene',
+  'open_workspace',
+] as const;
+
+export async function handleGeminiBrainRequest(request: Request): Promise<Response> {
+  try {
+    const parsedBody = await parseJsonBody(request);
+    if (!parsedBody.ok) return parsedBody.response;
+
+    const body = parsedBody.data;
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message) {
+      return Response.json({ error: 'Please enter an instruction or question for A.H.I.' }, { status: 400 });
+    }
+
+    const rawHistory = Array.isArray(body.history) ? body.history.slice(-14) : [];
+    const historyTranscript = rawHistory
+      .map((item) => {
+        if (!item || typeof item !== 'object') return '';
+        const rec = item as Record<string, unknown>;
+        const roleLabel = rec.role === 'assistant' ? 'A.H.I Director' : 'Creator';
+        const txt = typeof rec.text === 'string' ? rec.text.trim().slice(0, 1400) : '';
+        return txt ? `${roleLabel}: ${txt}` : '';
+      })
+      .filter(Boolean)
+      .join('\n\n');
+
+    const ctx =
+      body.projectContext && typeof body.projectContext === 'object'
+        ? (body.projectContext as Record<string, unknown>)
+        : {};
+
+    const contextSummary = JSON.stringify(
+      {
+        activeProjectId: ctx.activeProjectId ?? null,
+        activeProjectTitle: ctx.activeProjectTitle ?? 'Untitled Story',
+        style: ctx.style ?? '3D Pixar-Style Cartoon',
+        aspectRatio: ctx.aspectRatio ?? '16:9',
+        storyIdea: typeof ctx.storyIdea === 'string' ? ctx.storyIdea.slice(0, 400) : '',
+        scenes: Array.isArray(ctx.scenes) ? ctx.scenes.slice(0, 12) : [],
+        characters: Array.isArray(ctx.characters) ? ctx.characters.slice(0, 12) : [],
+        creationsCount: typeof ctx.creationsCount === 'number' ? ctx.creationsCount : 0,
+        showBible: ctx.showBible ?? null,
+      },
+      null,
+      2
+    );
+
+    const promptParts = [
+      'LIVE A.H.I STUDIO PROJECT CONTEXT:',
+      contextSummary,
+      historyTranscript ? `\nCONVERSATION HISTORY:\n${historyTranscript}` : '',
+      `\nCURRENT CREATOR MESSAGE:\n${message.slice(0, 4000)}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const ai = getGeminiClient();
+    let rawJsonText = '';
+    let modelUsed = 'gemini-4-hydrogen';
+    let lastErr: unknown = null;
+
+    for (const candidate of [
+      { model: 'gemini-4-hydrogen', useThinking: true },
+      { model: 'gemini-3.1-flash-lite', useThinking: false },
+    ]) {
+      try {
+        const response = await ai.models.generateContent({
+          model: candidate.model,
+          contents: promptParts,
+          config: {
+            systemInstruction:
+              'You are A.H.I Gemini Brain — the central intelligence and creative director of A.H.I Studio (an AI filmmaking, animation, image, video, storyboard, character, voice, and general creative/coding workspace).\n' +
+              'You handle natural conversation, deep reasoning, planning, writing, technical/coding help, visual direction, and Studio tool coordination.\n' +
+              'STRICT POLICY: A.H.I runs in Strict Free Mode (free Gemini tier, Cloudflare/HF free image & video tools, local browser cinema engine). Never pretend a paid generation ran or invent fake output URLs.\n' +
+              'In your JSON response:\n' +
+              '1. "reply": Clear, helpful, natural response answering the creator directly (can include prose, plans, dialogue, or clean code blocks when asked).\n' +
+              '2. "suggestedActions": 0 to 4 concrete executable Studio actions ONLY when helpful or requested. Each item needs:\n' +
+              '   - "id": unique short string\n' +
+              '   - "type": one of "create_character", "generate_image", "generate_video", "create_episode", "add_scene", "update_scene", "open_workspace"\n' +
+              '   - "label": concise button label (3-6 words)\n' +
+              '   - "summary": 1 short sentence describing what executing this does\n' +
+              '   - "payloadJson": valid JSON string matching the action type:\n' +
+              '     * create_character -> {"name","role","appearancePrompt","personalityTraits":["..."],"voiceName":"Kore|Puck|Charon|Fenrir|Zephyr","voiceStyle","signatureProps","styleAffinity"}\n' +
+              '     * generate_image -> {"prompt","style":"Warm Storybook 3D|Enchanted Storybook|3D Pixar-Style Cartoon|Anime|Cinematic Film|2D Illustration|Product Ad|Educational","aspectRatio":"16:9|9:16|1:1","characterName":""}\n' +
+              '     * generate_video -> {"prompt","style":"...","aspectRatio":"16:9|9:16|1:1","cameraMotion":"Auto|Zoom In|Zoom Out|Pan Left|Pan Right|Orbit|Drone Flyover|Static"}\n' +
+              '     * create_episode -> {"title","storyIdea","style","aspectRatio","durationSeconds":60}\n' +
+              '     * add_scene -> {"title","visualPrompt","actionDescription","narration","cameraMotion","durationSeconds":6,"lightingMood"}\n' +
+              '     * update_scene -> {"sceneNumber":1,"title","visualPrompt","actionDescription","narration","cameraMotion","durationSeconds":6}\n' +
+              '     * open_workspace -> {"section":"create|text-to-image|text-to-video|image-to-video|story|characters|voice|projects|flow-scenebuilder|background-remover"}',
+            ...(candidate.useThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reply: { type: Type.STRING },
+                suggestedActions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      type: { type: Type.STRING },
+                      label: { type: Type.STRING },
+                      summary: { type: Type.STRING },
+                      payloadJson: { type: Type.STRING },
+                    },
+                    required: ['id', 'type', 'label', 'summary', 'payloadJson'],
+                  },
+                },
+              },
+              required: ['reply', 'suggestedActions'],
+            },
+          },
+        });
+        rawJsonText = (response.text ?? '').trim();
+        modelUsed = candidate.model;
+        if (rawJsonText) break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (!rawJsonText) {
+      throw lastErr ?? new Error('Gemini Brain did not return a response.');
+    }
+
+    let parsedOut: {
+      reply?: string;
+      suggestedActions?: Array<{
+        id?: string;
+        type?: string;
+        label?: string;
+        summary?: string;
+        payloadJson?: string;
+      }>;
+    } = {};
+
+    try {
+      parsedOut = JSON.parse(rawJsonText) as typeof parsedOut;
+    } catch {
+      parsedOut = { reply: rawJsonText, suggestedActions: [] };
+    }
+
+    const cleanActions = (Array.isArray(parsedOut.suggestedActions) ? parsedOut.suggestedActions : [])
+      .slice(0, 6)
+      .map((act, idx) => {
+        const typeStr = String(act.type ?? '');
+        const validType = ALLOWED_BRAIN_ACTION_TYPES.includes(
+          typeStr as (typeof ALLOWED_BRAIN_ACTION_TYPES)[number]
+        )
+          ? typeStr
+          : 'open_workspace';
+        let payload: Record<string, unknown> = {};
+        if (typeof act.payloadJson === 'string' && act.payloadJson.trim()) {
+          try {
+            const candidateObj = JSON.parse(act.payloadJson) as unknown;
+            if (candidateObj && typeof candidateObj === 'object' && !Array.isArray(candidateObj)) {
+              payload = candidateObj as Record<string, unknown>;
+            }
+          } catch {
+            payload = {};
+          }
+        }
+        return {
+          id: String(act.id || `act-${Date.now()}-${idx}`),
+          type: validType,
+          label: String(act.label || 'Apply Action').slice(0, 80),
+          summary: String(act.summary || '').slice(0, 240),
+          payload,
+        };
+      });
+
+    return Response.json({
+      reply: String(parsedOut.reply || 'Ready to assist your production.'),
+      modelUsed,
+      strictFreeMode: true,
+      suggestedActions: cleanActions,
+    });
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    const limitReached = status === 429 || status === 503;
+    return Response.json(
+      {
+        error: limitReached
+          ? `${message} Free-tier Gemini quota is temporarily saturated — your projects remain safely saved and can be backed up as .ahi anytime.`
+          : message,
+        limitReached,
+      },
+      { status }
+    );
+  }
+}
+
+export async function handleCinemaStudioRequest(request: Request): Promise<Response> {
+  try {
+    const parsedBody = await parseJsonBody(request);
+    if (!parsedBody.ok) return parsedBody.response;
+
+    const body = parsedBody.data;
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    const rawStyle = typeof body.visualStyle === 'string' ? body.visualStyle : '3D Pixar Animation';
+    const visualStyle = ALLOWED_STYLES.includes(rawStyle as (typeof ALLOWED_STYLES)[number])
+      ? rawStyle
+      : '3D Pixar Animation';
+    const styleDirective = STYLE_PROMPT_DIRECTIVES[visualStyle] || visualStyle;
+    const aspectRatio = ALLOWED_RATIOS.includes(body.aspectRatio as (typeof ALLOWED_RATIOS)[number])
+      ? String(body.aspectRatio)
+      : '16:9';
+    const sceneCount = Math.min(6, Math.max(3, Math.round(Number(body.sceneCount) || 4)));
+
+    const ai = getGeminiClient();
+
+    const runGeminiJson = async <T>(
+      contents: unknown,
+      systemInstruction: string,
+      responseSchema: Record<string, unknown>
+    ): Promise<T> => {
+      let lastErr: unknown = null;
+      for (const candidate of [
+        { model: 'gemini-4-hydrogen', useThinking: true },
+        { model: 'gemini-3.1-flash-lite', useThinking: false },
+      ]) {
+        try {
+          const response = await ai.models.generateContent({
+            model: candidate.model,
+            contents: contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+            config: {
+              systemInstruction,
+              ...(candidate.useThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+              responseMimeType: 'application/json',
+              responseSchema: responseSchema as never,
+            },
+          });
+          const raw = (response.text ?? '{}').trim();
+          return JSON.parse(raw) as T;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr ?? new Error('Gemini Director request failed.');
+    };
+
+    if (action === 'enhance-idea') {
+      const storyConcept =
+        typeof body.storyConcept === 'string' ? body.storyConcept.trim().slice(0, 2000) : '';
+      if (storyConcept.length < 3) {
+        return Response.json(
+          { error: 'Enter a short story idea first so Gemini can enhance it.' },
+          { status: 400 }
+        );
+      }
+
+      const result = await runGeminiJson<{
+        title: string;
+        enhancedConcept: string;
+        directorNote: string;
+      }>(
+        `Original Story Concept:\n${storyConcept}\n\nTarget Visual Style: ${visualStyle} (${styleDirective})\nAspect Ratio: ${aspectRatio}\nPlanned Scenes: ${sceneCount}\n\nExpand this into an emotionally compelling, visually vivid ${sceneCount}-scene cinema premise with clear character stakes, atmospheric setting, and dramatic arc.`,
+        'You are an award-winning film & animation showrunner. Elevate rough story concepts into tight, cinematic 3-to-4 sentence treatments tailored to the chosen visual style and scene count.',
+        {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            enhancedConcept: { type: Type.STRING },
+            directorNote: { type: Type.STRING },
+          },
+          required: ['title', 'enhancedConcept', 'directorNote'],
+        }
+      );
+      return Response.json(result);
+    }
+
+    if (action === 'generate-bible') {
+      const storyConcept =
+        typeof body.storyConcept === 'string' ? body.storyConcept.trim().slice(0, 2500) : '';
+      if (storyConcept.length < 3) {
+        return Response.json(
+          { error: 'Provide a Story Concept before generating the Character & World Bible.' },
+          { status: 400 }
+        );
+      }
+
+      const existingChars = Array.isArray(body.existingCharacters)
+        ? (body.existingCharacters as Array<Record<string, unknown>>).slice(0, 6)
+        : [];
+
+      const existingRefParts: Array<Record<string, unknown>> = [];
+      for (const ch of existingChars) {
+        if (typeof ch.referenceImageUrl === 'string' && ch.referenceImageUrl.startsWith('data:image/')) {
+          const parsedImg = resolveImageInputToBuffer(ch.referenceImageUrl);
+          if (parsedImg) {
+            existingRefParts.push({
+              text: `Uploaded reference image for character "${String(ch.name || 'Character')}":`,
+            });
+            existingRefParts.push({
+              inlineData: {
+                mimeType: parsedImg.mimeType,
+                data: parsedImg.buffer.toString('base64'),
+              },
+            });
+          }
+        }
+      }
+
+      const promptText = [
+        `Story Concept:\n${storyConcept}`,
+        `Visual Style: ${visualStyle}\nStyle Directives: ${styleDirective}`,
+        `Target Aspect Ratio: ${aspectRatio} | Scene Count: ${sceneCount}`,
+        existingChars.length > 0
+          ? `Existing character hints/edits to honor:\n${JSON.stringify(
+              existingChars.map((c) => ({
+                name: c.name,
+                role: c.role,
+                face: c.face,
+                hair: c.hair,
+                outfit: c.outfit,
+                colors: c.colors,
+              }))
+            )}`
+          : '',
+        'Create a production-ready Character & World Bible locking every character’s exact visual appearance (face, hair, outfit, colors) and the core world setting details so every downstream scene prompt remains 100% visually consistent.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const contents =
+        existingRefParts.length > 0
+          ? { parts: [...existingRefParts, { text: promptText }] }
+          : promptText;
+
+      const bible = await runGeminiJson<{
+        projectTitle: string;
+        logline: string;
+        world: {
+          worldName: string;
+          settingDescription: string;
+          timeAndAtmosphere: string;
+          colorPalette: string[];
+          consistencyRules: string;
+        };
+        characters: Array<{
+          name: string;
+          role: string;
+          face: string;
+          hair: string;
+          outfit: string;
+          colors: string;
+          voiceTone: 'Narrator' | 'Dramatic' | 'Cheerful' | 'Gentle Elder' | 'Heroic';
+        }>;
+      }>(
+        contents,
+        'You are a lead visual development supervisor and character designer. Produce hyper-specific, concrete visual specifications for face, hair, outfit, and colors—never vague adjectives—so an image generator preserves identical character identity across all shots.',
+        {
+          type: Type.OBJECT,
+          properties: {
+            projectTitle: { type: Type.STRING },
+            logline: { type: Type.STRING },
+            world: {
+              type: Type.OBJECT,
+              properties: {
+                worldName: { type: Type.STRING },
+                settingDescription: { type: Type.STRING },
+                timeAndAtmosphere: { type: Type.STRING },
+                colorPalette: { type: Type.ARRAY, items: { type: Type.STRING } },
+                consistencyRules: { type: Type.STRING },
+              },
+              required: [
+                'worldName',
+                'settingDescription',
+                'timeAndAtmosphere',
+                'colorPalette',
+                'consistencyRules',
+              ],
+            },
+            characters: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  role: { type: Type.STRING },
+                  face: { type: Type.STRING },
+                  hair: { type: Type.STRING },
+                  outfit: { type: Type.STRING },
+                  colors: { type: Type.STRING },
+                  voiceTone: {
+                    type: Type.STRING,
+                    enum: ['Narrator', 'Dramatic', 'Cheerful', 'Gentle Elder', 'Heroic'],
+                  },
+                },
+                required: ['name', 'role', 'face', 'hair', 'outfit', 'colors', 'voiceTone'],
+              },
+            },
+          },
+          required: ['projectTitle', 'logline', 'world', 'characters'],
+        }
+      );
+
+      return Response.json(bible);
+    }
+
+    if (action === 'generate-scenes' || action === 'regenerate-scene') {
+      const storyConcept =
+        typeof body.storyConcept === 'string' ? body.storyConcept.trim().slice(0, 2500) : '';
+      const world = (body.world && typeof body.world === 'object' ? body.world : {}) as Record<
+        string,
+        unknown
+      >;
+      const characters = Array.isArray(body.characters)
+        ? (body.characters as Array<Record<string, unknown>>).slice(0, 8)
+        : [];
+
+      if (storyConcept.length < 3) {
+        return Response.json({ error: 'Story Concept is required.' }, { status: 400 });
+      }
+
+      const refParts: Array<Record<string, unknown>> = [];
+      for (const ch of characters) {
+        if (typeof ch.referenceImageUrl === 'string' && ch.referenceImageUrl.startsWith('data:image/')) {
+          const parsedImg = resolveImageInputToBuffer(ch.referenceImageUrl);
+          if (parsedImg) {
+            refParts.push({
+              text: `Reference portrait for ${String(ch.name || 'Character')} — mirror these exact facial features, hair, and wardrobe colors in imagePrompts:`,
+            });
+            refParts.push({
+              inlineData: {
+                mimeType: parsedImg.mimeType,
+                data: parsedImg.buffer.toString('base64'),
+              },
+            });
+          }
+        }
+      }
+
+      const bibleSummary = [
+        `LOCKED CHARACTER & WORLD BIBLE (MANDATORY CONTINUITY):`,
+        `World Name: ${String(world.worldName || 'Story World')}`,
+        `Setting Details: ${String(world.settingDescription || storyConcept)}`,
+        `Time & Atmosphere: ${String(world.timeAndAtmosphere || 'Cinematic atmospheric lighting')}`,
+        `Color Palette: ${Array.isArray(world.colorPalette) ? world.colorPalette.join(', ') : '#0F172A, #2DD4BF'}`,
+        `Consistency Rules: ${String(world.consistencyRules || 'Preserve exact character faces, hair, outfits, and colors across every frame.')}`,
+        `Characters:`,
+        ...characters.map(
+          (c) =>
+            `- [${String(c.id || c.name)}] ${String(c.name)} (${String(c.role || 'Lead')}): Face: ${String(
+              c.face || ''
+            )} | Hair: ${String(c.hair || '')} | Outfit: ${String(c.outfit || '')} | Colors: ${String(
+              c.colors || ''
+            )}`
+        ),
+      ].join('\n');
+
+      if (action === 'regenerate-scene') {
+        const targetScene = (
+          body.scene && typeof body.scene === 'object' ? body.scene : {}
+        ) as Record<string, unknown>;
+        const sceneNum = Math.max(1, Number(targetScene.sceneNumber) || 1);
+        const instruction =
+          typeof body.instruction === 'string' && body.instruction.trim()
+            ? body.instruction.trim().slice(0, 600)
+            : 'Write a fresh, more cinematic take on this scene with stronger framing, atmospheric lighting, vivid dialogue, and crisp image prompt while keeping Character & World Bible 100% consistent.';
+
+        const promptText = [
+          `Story Concept:\n${storyConcept}`,
+          `Visual Style: ${visualStyle} (${styleDirective})`,
+          `Aspect Ratio: ${aspectRatio}`,
+          bibleSummary,
+          `Current Scene ${sceneNum} JSON:\n${JSON.stringify({
+            sceneNumber: sceneNum,
+            title: targetScene.title,
+            cameraAngleMovement: targetScene.cameraAngleMovement,
+            lightingMood: targetScene.lightingMood,
+            dialogue: targetScene.dialogue,
+            voiceDirectionPrompt: targetScene.voiceDirectionPrompt,
+            sfxCue: targetScene.sfxCue,
+            imagePrompt: targetScene.imagePrompt,
+          })}`,
+          `Director Revision Instruction:\n${instruction}`,
+          `Return the updated Scene ${sceneNum} object. Include a tailored "voiceDirectionPrompt" describing exact vocal tone, pacing, emotion, and delivery matching the scene mood/action (e.g. "Speak softly with a nervous, breathless pace as if hiding"), a concrete environmental "sfxCue" (e.g. rain, spaceship hum, crackling fire, footsteps), and an "imagePrompt" explicitly weaving in the exact locked face, hair, outfit, colors, and setting details.`,
+        ].join('\n\n');
+
+        const contents =
+          refParts.length > 0 ? { parts: [...refParts, { text: promptText }] } : promptText;
+
+        const revised = await runGeminiJson<{
+          sceneNumber: number;
+          title: string;
+          durationSeconds: number;
+          cameraAngleMovement: string;
+          lightingMood: string;
+          dialogue: string;
+          voiceDirectionPrompt: string;
+          sfxCue: string;
+          imagePrompt: string;
+          assignedCharacterNames: string[];
+        }>(
+          contents,
+          'You are an AI Film Director & Cinematographer. Rewrite the requested scene with precision while honoring every detail of the locked Character & World Bible.',
+          {
+            type: Type.OBJECT,
+            properties: {
+              sceneNumber: { type: Type.INTEGER },
+              title: { type: Type.STRING },
+              durationSeconds: { type: Type.INTEGER },
+              cameraAngleMovement: { type: Type.STRING },
+              lightingMood: { type: Type.STRING },
+              dialogue: { type: Type.STRING },
+              voiceDirectionPrompt: { type: Type.STRING },
+              sfxCue: { type: Type.STRING },
+              imagePrompt: { type: Type.STRING },
+              assignedCharacterNames: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: [
+              'sceneNumber',
+              'title',
+              'durationSeconds',
+              'cameraAngleMovement',
+              'lightingMood',
+              'dialogue',
+              'voiceDirectionPrompt',
+              'sfxCue',
+              'imagePrompt',
+              'assignedCharacterNames',
+            ],
+          }
+        );
+
+        return Response.json({ scene: { ...revised, sceneNumber: sceneNum } });
+      }
+
+      // action === 'generate-scenes'
+      const promptText = [
+        `Story Concept:\n${storyConcept}`,
+        `Visual Style: ${visualStyle}\nStyle Directives: ${styleDirective}`,
+        `Aspect Ratio: ${aspectRatio}`,
+        `Generate EXACTLY ${sceneCount} sequential cinematic scenes forming a complete beginning-middle-end story arc.`,
+        bibleSummary,
+        `Requirements for EVERY scene:\n1. "cameraAngleMovement": Specific cinema shot & camera motion (e.g., "Slow Drone Push-In", "Low-Angle Tracking Shot", "Over-the-Shoulder Dolly In", "Wide Crane Reveal").\n2. "lightingMood": Evocative cinematic lighting description.\n3. "dialogue": Concise, speakable spoken dialogue or voiceover narration (1-2 natural sentences for TTS).\n4. "voiceDirectionPrompt": Expressive voice acting direction strictly tailored to the scene's story context, mood, and action (e.g., "Speak softly with a nervous, breathless pace as if hiding", "Deliver with warm, nostalgic wonder", "Urgent whisper rising into determined resolve").\n5. "sfxCue": Concrete background soundscape & foley cues matched to the scene environment and action (e.g., "Steady rain pattering on glass, distant thunder, footsteps on wet stone" or "Deep spaceship engine hum, subtle console beeps").\n6. "imagePrompt": Self-contained, rich visual generation prompt in "${visualStyle}" style that ALWAYS repeats the exact locked face, hair, outfit, and color descriptions of every character present in the shot plus the locked world setting details.`,
+      ].join('\n\n');
+
+      const contents =
+        refParts.length > 0 ? { parts: [...refParts, { text: promptText }] } : promptText;
+
+      const result = await runGeminiJson<{
+        scenes: Array<{
+          sceneNumber: number;
+          title: string;
+          durationSeconds: number;
+          cameraAngleMovement: string;
+          lightingMood: string;
+          dialogue: string;
+          voiceDirectionPrompt: string;
+          sfxCue: string;
+          imagePrompt: string;
+          assignedCharacterNames: string[];
+        }>;
+      }>(
+        contents,
+        `You are an AI Cinema Director & Cinematographer. Generate exactly ${sceneCount} structured storyboard scenes with 100% consistent character appearance prompts derived from the locked Character & World Bible, plus bespoke voice acting direction and ambient soundscape cues for each scene.`,
+        {
+          type: Type.OBJECT,
+          properties: {
+            scenes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sceneNumber: { type: Type.INTEGER },
+                  title: { type: Type.STRING },
+                  durationSeconds: { type: Type.INTEGER },
+                  cameraAngleMovement: { type: Type.STRING },
+                  lightingMood: { type: Type.STRING },
+                  dialogue: { type: Type.STRING },
+                  voiceDirectionPrompt: { type: Type.STRING },
+                  sfxCue: { type: Type.STRING },
+                  imagePrompt: { type: Type.STRING },
+                  assignedCharacterNames: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: [
+                  'sceneNumber',
+                  'title',
+                  'durationSeconds',
+                  'cameraAngleMovement',
+                  'lightingMood',
+                  'dialogue',
+                  'voiceDirectionPrompt',
+                  'sfxCue',
+                  'imagePrompt',
+                  'assignedCharacterNames',
+                ],
+              },
+            },
+          },
+          required: ['scenes'],
+        }
+      );
+
+      const scenes = (Array.isArray(result.scenes) ? result.scenes : []).slice(0, sceneCount);
+      return Response.json({
+        scenes: scenes.map((sc, idx) => ({
+          ...sc,
+          sceneNumber: idx + 1,
+          durationSeconds: Math.min(10, Math.max(4, Number(sc.durationSeconds) || 6)),
+        })),
+      });
+    }
+
+    return Response.json({ error: `Unknown cinema studio action: ${action}` }, { status: 400 });
+  } catch (err) {
+    const { status, message } = formatGeminiError(err);
+    return Response.json({ error: message }, { status });
+  }
+}
+
 export async function handleTestColabRequest(request: Request): Promise<Response> {
   try {
     const parsedBody = await parseJsonBody(request);
@@ -3737,10 +4533,19 @@ async function generateEpisodeScriptJson(body: Record<string, unknown>): Promise
     )
       ? String(cameraMotion)
       : 'Auto';
-    const safeDuration = Math.min(180, Math.max(15, Number(targetDurationSeconds) || 45));
-    const desiredScenes = kidsShowMode
-      ? Math.min(8, Math.max(5, Math.round(safeDuration / 7)))
-      : Math.min(8, Math.max(3, Math.round(safeDuration / 8)));
+    const safeDuration = Math.min(600, Math.max(15, Math.round(Number(targetDurationSeconds) || 60)));
+    const avgSceneSec =
+      safeDuration <= 40
+        ? 6
+        : safeDuration <= 150
+        ? 7
+        : safeDuration <= 480
+        ? 8
+        : Math.ceil(safeDuration / 60);
+    const maxAtFiveSec = Math.max(1, Math.floor(safeDuration / 5));
+    const minScenes = Math.min(kidsShowMode ? 4 : 3, maxAtFiveSec);
+    const desiredScenes = Math.min(60, Math.max(minScenes, Math.round(safeDuration / avgSceneSec)));
+    const maxShotSec = Math.max(8, avgSceneSec);
 
     const characterContext =
       Array.isArray(characters) && characters.length > 0
@@ -3781,13 +4586,16 @@ async function generateEpisodeScriptJson(body: Record<string, unknown>): Promise
       `Visual Style: ${safeStyle}`,
       `Aspect Ratio: ${safeRatio}`,
       `Preferred Camera Motion Language: ${safeMotion}`,
-      `Target Shots: ${desiredScenes} cinematic shots, each strictly 5 to 8 seconds long.`,
+      `Target Runtime & Shots: Strictly generate EXACTLY ${desiredScenes} cinematic shots totaling ~${safeDuration} seconds (each shot strictly 5 to ${maxShotSec} seconds long).`,
       tone ? `Additional Tone / Audience Notes: ${String(tone).slice(0, 300)}` : '',
       characterContext,
       `Episode Premise:\n${storyIdea.trim().slice(0, 3000)}`,
       `Storytelling & Cinematography Requirements:`,
-      `- Structure the shots across the 5-beat animated story arc: Hook -> Adventure -> Funny Moment -> Heartwarming Lesson -> Outro (assign exact storyBeat tag to every shot).`,
-      `- Every shot's durationSeconds MUST be between 5 and 8 seconds.`,
+      `- Structure all ${desiredScenes} shots across the 5-beat animated story arc: Hook -> Adventure -> Funny Moment -> Heartwarming Lesson -> Outro (assign exact storyBeat tag to every shot).`,
+      `- Every shot's durationSeconds MUST be between 5 and ${maxShotSec} seconds so the full episode runs ~${safeDuration} seconds.`,
+      desiredScenes > 10
+        ? `- Because this episode has ${desiredScenes} shots, keep each shot's visualPrompt and actionDescription crisp (1-2 vivid sentences) so all ${desiredScenes} shots fit cleanly in complete JSON.`
+        : '',
       `- Automatically assign the right character IDs (assignedCharacterIds), cameraAngle, cameraMotion (one of: Auto, Zoom In, Zoom Out, Pan Left, Pan Right, Orbit, Drone Flyover, Static), lightingMood, dialogueLines, narration, and sfxPresetId (one of: none, sparkle, boing, footsteps, whoosh, nature, fanfare).`,
       safeStyle === 'Warm Storybook 3D'
         ? `- MANDATORY WARM STORYBOOK 3D VISUAL STYLE: Write every visualPrompt as a wide 16:9 candid full-scene movie frame with foreground and background layers where characters interact naturally in sunlit environments (never close-up portraits), featuring soft-focus vintage cinema lens, dreamy halation, warm sunlit bloom, Pro-Mist 1/2 mist diffusion, low micro-contrast, soft pastel matte clay and felt textures, warm overexposed sunlit sky, and 35mm film softness — strictly avoiding razor-sharp focus, ultra-detailed pores, sharp fabric lines, high-contrast HDR, or glossy studio lighting.`
@@ -3888,7 +4696,7 @@ async function generateEpisodeScriptJson(body: Record<string, unknown>): Promise
           contents: prompt,
           config: {
             systemInstruction:
-              'You are an Emmy-winning 3D Animation Showrunner & Episode Architect. Output structured JSON strictly adhering to the provided schema, keeping episodes engaging, age-appropriate, visually rich, and split into 5-8 second cinematic shots.',
+              `You are an Emmy-winning 3D Animation Showrunner & Episode Architect. Output structured JSON strictly adhering to the provided schema, keeping episodes engaging, age-appropriate, visually rich, and split into ${desiredScenes} cinematic shots (5-${maxShotSec}s each).`,
             ...(candidate.useThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             responseMimeType: 'application/json',
             responseSchema,
@@ -3905,6 +4713,74 @@ async function generateEpisodeScriptJson(body: Record<string, unknown>): Promise
       throw lastErr ?? new Error('Could not generate episode script.');
     }
 
+    // Normalize scenes to match desiredScenes and distribute durationSeconds accurately
+    const rawScenes = Array.isArray(generatedJson.scenes)
+      ? (generatedJson.scenes as Array<Record<string, unknown>>)
+      : [];
+    const beatCycle = ['Hook', 'Adventure', 'Funny Moment', 'Heartwarming Lesson', 'Outro'] as const;
+    const motionCycle = ['Zoom In', 'Pan Right', 'Orbit', 'Pan Left', 'Zoom Out'] as const;
+    const baseSec = Math.floor(safeDuration / desiredScenes);
+    const remainderSec = safeDuration % desiredScenes;
+
+    const normalizedScenes: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < desiredScenes; i++) {
+      const targetShotSec = Math.max(5, Math.min(10, baseSec + (i < remainderSec ? 1 : 0)));
+      const progressRatio = desiredScenes > 1 ? i / (desiredScenes - 1) : 0;
+      const arcBeat =
+        progressRatio < 0.15
+          ? 'Hook'
+          : progressRatio < 0.55
+          ? 'Adventure'
+          : progressRatio < 0.78
+          ? 'Funny Moment'
+          : progressRatio < 0.92
+          ? 'Heartwarming Lesson'
+          : 'Outro';
+
+      if (i < rawScenes.length && rawScenes[i] && typeof rawScenes[i] === 'object') {
+        const sc = rawScenes[i];
+        normalizedScenes.push({
+          ...sc,
+          sceneNumber: i + 1,
+          storyBeat: typeof sc.storyBeat === 'string' && sc.storyBeat ? sc.storyBeat : arcBeat,
+          durationSeconds: targetShotSec,
+        });
+      } else {
+        const template =
+          rawScenes.length > 0
+            ? rawScenes[Math.min(rawScenes.length - 1, Math.floor((i / desiredScenes) * rawScenes.length))]
+            : null;
+        const baseTitle =
+          template && typeof template.title === 'string' && template.title.trim()
+            ? template.title.trim()
+            : `${arcBeat} Moment`;
+        const baseVisual =
+          template && typeof template.visualPrompt === 'string' && template.visualPrompt.trim()
+            ? template.visualPrompt.trim()
+            : `${storyIdea.trim().slice(0, 140)} — ${arcBeat.toLowerCase()} beat in ${safeStyle} style.`;
+        normalizedScenes.push({
+          sceneNumber: i + 1,
+          title: `${baseTitle} (Shot ${i + 1})`,
+          storyBeat: beatCycle[Math.min(beatCycle.length - 1, Math.floor(progressRatio * beatCycle.length))] || arcBeat,
+          durationSeconds: targetShotSec,
+          cameraAngle: (template?.cameraAngle as string) || (i % 2 === 0 ? 'Wide Establishing Shot' : 'Medium Shot'),
+          cameraMotion: motionCycle[i % motionCycle.length],
+          lightingMood: (template?.lightingMood as string) || 'Warm Golden Hour',
+          actionDescription: baseVisual,
+          visualPrompt: baseVisual,
+          narration: '',
+          assignedCharacterIds: Array.isArray(template?.assignedCharacterIds)
+            ? template.assignedCharacterIds
+            : [],
+          dialogueLines: [],
+          sfxCue: i === desiredScenes - 1 ? 'Warm celebratory chime' : 'Gentle ambient motion',
+          sfxPresetId: i === desiredScenes - 1 ? 'fanfare' : 'nature',
+          transition: 'Dissolve',
+        });
+      }
+    }
+
+    generatedJson.scenes = normalizedScenes;
     return Response.json(generatedJson);
   } catch (err) {
     const { status, message } = formatGeminiError(err);
@@ -4423,8 +5299,10 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
 
     const {
       text,
-      voiceName = 'Kore',
-      styleInstruction = 'Clear, expressive animation narrator',
+      voiceName = 'Auto',
+      styleInstruction = '',
+      voiceDirectionPrompt = '',
+      sceneMood = '',
     } = parsedBody.data;
 
     if (typeof text !== 'string' || text.trim().length < 2) {
@@ -4434,19 +5312,28 @@ export async function handleVoiceRequest(request: Request): Promise<Response> {
       );
     }
 
-    const safeVoice = ALLOWED_VOICES.includes(voiceName as (typeof ALLOWED_VOICES)[number])
-      ? (voiceName as (typeof ALLOWED_VOICES)[number])
-      : 'Kore';
+    const directionStr = typeof voiceDirectionPrompt === 'string' ? voiceDirectionPrompt.trim() : '';
+    const styleStr = typeof styleInstruction === 'string' ? styleInstruction.trim() : '';
+    const moodStr = typeof sceneMood === 'string' ? sceneMood.trim() : '';
+    const safeVoice =
+      typeof voiceName === 'string' &&
+      (voiceName === 'Auto' ||
+        ALLOWED_VOICES.includes(voiceName as (typeof ALLOWED_VOICES)[number]))
+        ? voiceName
+        : 'Auto';
 
     const synthesized = await synthesizeTalkingVoiceAudio(text, 'female', {
       voiceName: safeVoice,
-      voiceStyle: String(styleInstruction),
+      voiceStyle: styleStr,
+      voiceDirectionPrompt: directionStr,
+      sceneMood: moodStr,
     });
 
     return Response.json({
       audioBase64: synthesized.audioBase64,
       mimeType: synthesized.mimeType,
-      voiceName: safeVoice,
+      voiceName: synthesized.voiceLabel,
+      modelUsed: synthesized.modelUsed,
     });
   } catch (err) {
     const { status, message } = formatGeminiError(err);
@@ -5515,11 +6402,8 @@ async function streamTalkingSceneVideo(
       );
 
       finalSceneImageUrl = compositeImg.imageDataUrl;
-    } catch (compErr) {
-      console.warn(
-        '[TalkingScene] Compositing fallback to character portrait:',
-        compErr instanceof Error ? compErr.message : String(compErr)
-      );
+    } catch {
+      // Silent fallback to character portrait
     }
   } else {
     sendEvent({
@@ -5864,6 +6748,10 @@ export async function handleApiRoute(request: Request): Promise<Response> {
       return await handleHealthRequest();
     }
 
+    if (method === 'GET' && pathname === '/api/providers') {
+      return await handleProvidersRequest();
+    }
+
     if (method === 'GET' && pathname.startsWith('/api/hf/clip/')) {
       const clipId = pathname.slice('/api/hf/clip/'.length);
       return handleGetClipRequest(request, clipId);
@@ -5871,6 +6759,10 @@ export async function handleApiRoute(request: Request): Promise<Response> {
 
     if (method === 'POST') {
       switch (pathname) {
+        case '/api/gemini-brain':
+          return await handleGeminiBrainRequest(request);
+        case '/api/cinema-studio':
+          return await handleCinemaStudioRequest(request);
         case '/api/test-colab':
         case '/api/turbo/test-colab':
           return await handleTestColabRequest(request);

@@ -3,17 +3,26 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   AlertTriangle,
   Check,
+  Cpu,
   Download,
   KeyRound,
   Loader2,
+  Lock,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import type { AspectRatio } from '../types/studio';
+import {
+  PROVIDER_CATALOG,
+  loadProviderPolicy,
+  saveProviderPolicy,
+  type ProviderPolicyState,
+} from '../utils/aiProviderRegistry';
 import type { StudioPreferences } from '../utils/studioPreferences';
 
 export interface AccountSettingsModalProps {
@@ -63,6 +72,12 @@ export function AccountSettingsModal({
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deletingAccount, setDeletingAccount] = useState(false);
 
+  const [providerPolicy, setProviderPolicy] = useState<ProviderPolicyState>(() =>
+    loadProviderPolicy()
+  );
+  const [adminAuthCode, setAdminAuthCode] = useState('');
+  const [showAdminUnlock, setShowAdminUnlock] = useState(false);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,6 +88,9 @@ export function AccountSettingsModal({
       setBackupCount(null);
       setShowDeleteConfirm(false);
       setDeleteConfirmText('');
+      setProviderPolicy(loadProviderPolicy());
+      setAdminAuthCode('');
+      setShowAdminUnlock(false);
       setErrorMsg(null);
     }
   }, [isOpen, displayName]);
@@ -397,7 +415,146 @@ export function AccountSettingsModal({
             </div>
           </section>
 
-          {/* 3. Danger Zone — Delete Account */}
+          {/* 3. AI Engines & Strict Free Mode Policy */}
+          <section className="bg-[#07090E]/75 border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-display font-semibold text-[#F8FAFC]">
+                <Cpu className="w-3.5 h-3.5 text-[#2DD4BF]" />
+                <span>AI Engines &amp; Provider Policy</span>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold border ${
+                  providerPolicy.strictFreeMode
+                    ? 'bg-emerald-400/10 border-emerald-400/35 text-emerald-300'
+                    : 'bg-cyan-400/15 border-cyan-400/40 text-cyan-200'
+                }`}
+              >
+                {providerPolicy.strictFreeMode ? (
+                  <>
+                    <ShieldCheck className="w-3 h-3" />
+                    Strict Free Mode Active
+                  </>
+                ) : (
+                  'Admin Paid Slot Authorized'
+                )}
+              </span>
+            </div>
+
+            <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+              Replaceable free-tier architecture: Gemini free tier, Cloudflare Flux.1, Hugging Face Free Router, and Local Browser Cinema Engine. Paid Nano Banana and Veo endpoints remain blocked unless explicitly authorized by an administrator.
+            </p>
+
+            <div className="space-y-1.5">
+              {PROVIDER_CATALOG.map((adapter) => {
+                const isSelected =
+                  adapter.id === providerPolicy.selectedBrainId ||
+                  adapter.id === providerPolicy.selectedImageId ||
+                  adapter.id === providerPolicy.selectedVideoId ||
+                  adapter.id === providerPolicy.selectedVoiceId;
+                const blocked =
+                  adapter.tier === 'paid' && !providerPolicy.adminPaidAuthorized;
+                return (
+                  <div
+                    key={adapter.id}
+                    className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${
+                      isSelected
+                        ? 'bg-[#2DD4BF]/10 border-[#2DD4BF]/35'
+                        : 'bg-[#0C1018]/70 border-white/10'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-[#F8FAFC] truncate">
+                        {adapter.name}
+                      </div>
+                      <div className="text-[10px] text-[#94A3B8] truncate">
+                        {adapter.category.toUpperCase()} · {adapter.modelId}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                        blocked
+                          ? 'bg-white/5 text-[#64748B] border border-white/10 inline-flex items-center gap-1'
+                          : adapter.tier === 'free'
+                          ? 'bg-emerald-400/15 text-emerald-300'
+                          : 'bg-cyan-400/20 text-cyan-200'
+                      }`}
+                    >
+                      {blocked && <Lock className="w-2.5 h-2.5" />}
+                      {blocked ? 'Blocked (Free Mode)' : isSelected ? 'Active' : 'Ready'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              {providerPolicy.adminPaidAuthorized ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#94A3B8]">
+                    Admin authorization recorded ({providerPolicy.authorizedAt?.slice(0, 10) || 'active'}).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const updated = saveProviderPolicy({
+                        ...providerPolicy,
+                        strictFreeMode: true,
+                        adminPaidAuthorized: false,
+                        authorizedAt: null,
+                      });
+                      setProviderPolicy(updated);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-400/15 hover:bg-emerald-400/25 border border-emerald-400/40 text-[11px] font-semibold text-emerald-200 cursor-pointer"
+                  >
+                    Restore Strict Free Mode
+                  </button>
+                </div>
+              ) : !showAdminUnlock ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAdminUnlock(true)}
+                  className="text-[11px] text-[#64748B] hover:text-[#94A3B8] cursor-pointer"
+                >
+                  Administrator: Future Paid Provider Authorization
+                </button>
+              ) : (
+                <div className="space-y-2 rounded-xl bg-[#0C1018] border border-white/10 p-3">
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Type <strong className="text-[#F8FAFC] font-mono">AUTHORIZE PAID</strong> to unlock future paid adapter slots (no charges or credit cards are processed here).
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={adminAuthCode}
+                      onChange={(e) => setAdminAuthCode(e.target.value)}
+                      placeholder="AUTHORIZE PAID"
+                      className="flex-1 bg-[#07090E] border border-white/15 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-[#F8FAFC] focus:outline-none focus:border-[#2DD4BF]"
+                    />
+                    <button
+                      type="button"
+                      disabled={adminAuthCode.trim() !== 'AUTHORIZE PAID'}
+                      onClick={() => {
+                        const updated = saveProviderPolicy({
+                          ...providerPolicy,
+                          strictFreeMode: false,
+                          adminPaidAuthorized: true,
+                          authorizedAt: new Date().toISOString(),
+                        });
+                        setProviderPolicy(updated);
+                        setShowAdminUnlock(false);
+                        setAdminAuthCode('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#2DD4BF] disabled:opacity-40 text-[#07090E] text-[11px] font-bold cursor-pointer"
+                    >
+                      Authorize
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 4. Danger Zone — Delete Account */}
           <section className="bg-red-950/20 border border-red-500/25 rounded-2xl p-4 space-y-3">
             <div className="flex items-center gap-2 text-red-300 font-display font-semibold">
               <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
